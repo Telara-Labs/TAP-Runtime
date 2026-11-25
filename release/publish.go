@@ -119,13 +119,30 @@ func (p *Publisher) Publish() Report {
 
 	// Version commit and tag. A tag on either remote counts, and the two
 	// remotes and the checkout must agree on where it points.
-	local, _ := p.git("rev-list", "-n", "1", tag)
+	local, err := p.git("rev-list", "-n", "1", tag)
+	if err != nil {
+		// A tag the checkout has not seen yet is the normal state before a
+		// release. Confirm that is why rev-list failed before treating the
+		// tag as absent; a real git failure must stop the run.
+		tags, terr := p.git("tag", "--list", tag)
+		if terr != nil {
+			return fail("version", fmt.Sprintf("list tags: %v", terr))
+		}
+		if strings.TrimSpace(tags) != "" {
+			return fail("version", fmt.Sprintf("rev-list %s: %v", tag, err))
+		}
+		local = ""
+	}
 	seen := map[string]string{}
 	if local != "" {
 		seen["local"] = local
 	}
 	for _, remote := range []string{p.Origin, p.GitHub} {
-		if out, _ := p.git("ls-remote", "--tags", remote, "refs/tags/"+tag, "refs/tags/"+tag+"^{}"); out != "" {
+		out, err := p.git("ls-remote", "--tags", remote, "refs/tags/"+tag, "refs/tags/"+tag+"^{}")
+		if err != nil {
+			return fail("version", fmt.Sprintf("ls-remote %s: %v", remote, err))
+		}
+		if out != "" {
 			var sha string
 			for _, line := range strings.Split(out, "\n") {
 				if f := strings.Fields(line); len(f) == 2 && (sha == "" || strings.HasSuffix(f[1], "^{}")) {
@@ -200,9 +217,16 @@ func (p *Publisher) Publish() Report {
 	// Push main and the tag to both remotes. Pushing main publishes every
 	// local commit not yet on the remote; the report names them.
 	for _, remote := range []string{p.Origin, p.GitHub} {
-		ahead, _ := p.git("log", "--oneline", remote+"/main..HEAD")
-		remoteTag, _ := p.Run("git", "ls-remote", "--tags", remote, "refs/tags/"+tag)
-		if ahead == "" && strings.TrimSpace(remoteTag) != "" {
+		ahead, err := p.git("log", "--oneline", remote+"/main..HEAD")
+		if err != nil {
+			return fail("push "+remote, fmt.Sprintf("git log %s/main..HEAD: %v", remote, err))
+		}
+		out, err := p.Run("git", "ls-remote", "--tags", remote, "refs/tags/"+tag)
+		if err != nil {
+			return fail("push "+remote, fmt.Sprintf("ls-remote %s: %v", remote, err))
+		}
+		remoteTag := strings.TrimSpace(out)
+		if ahead == "" && remoteTag != "" {
 			add("push "+remote, "skipped", "main and "+tag+" already there")
 			continue
 		}
