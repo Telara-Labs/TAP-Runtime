@@ -215,7 +215,7 @@ type server struct {
 // serverInstructions reach the agent with the server's tools. They make a
 // search the first step of multi-step work, which is how a saved primitive is
 // found and how a recurring task is noticed.
-const serverInstructions = "TAP runs saved primitives for repeatable procedures. Use judgment: search when a substantial repeatable multi-step workflow, such as a command chain or multi-source evidence synthesis, would materially benefit from reuse or when the user explicitly requests TAP. Routine questions, simple lookups and one-off edits do not require a search. When searching, describe the procedure without its specific inputs. If a suitable primitive matches, use it within the user’s authorized scope; if the user says not to use TAP, respect that."
+const serverInstructions = "TAP runs saved primitives for repeatable procedures. Use judgment: search when a substantial repeatable multi-step workflow, such as a command chain or multi-source evidence synthesis, would materially benefit from reuse or when the user explicitly requests TAP. Routine questions, simple lookups and one-off edits do not require a search. When calling tap_search, describe the procedure without its specific inputs. If a suitable primitive matches, use it within the user’s authorized scope; consider any returned note. If the user says not to use TAP, respect that."
 
 func (s *server) write(v any) {
 	b, _ := json.Marshal(v)
