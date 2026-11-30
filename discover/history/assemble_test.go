@@ -36,7 +36,7 @@ func TestAssemblerAttributesPairsAndSpreads(t *testing.T) {
 		}
 	}
 	if c[0].Outcome != trace.OutcomeOK || c[1].Outcome != trace.OutcomeFailed || c[2].Outcome != trace.OutcomeFailed {
-		t.Errorf("outcomes %q %q %q", c[0].Outcome, c[1].Outcome, c[2].Outcome)
+		t.Errorf("outcomes %v %v %v", c[0].Outcome, c[1].Outcome, c[2].Outcome)
 	}
 	if len(c[0].OutIDs) == 0 || c[0].Output == "" {
 		t.Errorf("result fields not filled: %+v", c[0])
@@ -85,7 +85,7 @@ func TestAssemblerSharedKeyAndStoredOutcome(t *testing.T) {
 		t.Fatalf("positional results: %q %q %q", s.Calls[0].Output, s.Calls[1].Output, s.Calls[2].Output)
 	}
 	if s.Calls[3].Outcome != trace.OutcomeOK {
-		t.Fatalf("stored outcome overridden: %q", s.Calls[3].Outcome)
+		t.Fatalf("stored outcome overridden: %v", s.Calls[3].Outcome)
 	}
 }
 
