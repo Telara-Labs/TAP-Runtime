@@ -1,6 +1,6 @@
 ---
 name: tap-author
-description: "Use at the start of every request to look something up, check something or do something, even one that names a specific commit, ticket or file: call tap_search first, with a few words describing the kind of task, to find a saved TAP primitive that does it in one step. Afterwards, offer to save the procedure as a primitive only when tap_search says the person asked for this kind of task before."
+description: "Find, use, or author TAP primitives for substantial, repeatable multi-step procedures, including command chains and evidence synthesis. Do not use for routine one-off requests or simple lookups."
 tap-owned: tap-author
 ---
 
@@ -10,6 +10,18 @@ A TAP primitive is a small program, run by the TAP runner in a sandbox, that
 does one procedure with new inputs each time: the calls, the pagination, the
 matching of IDs, the checks. Saving one means the next request of that kind is
 answered by running it (`tap_run`) instead of redoing every step by hand.
+
+## When to use TAP
+
+Use judgment. Search for a saved primitive when a substantial repeatable
+multi-step procedure, such as a command chain or multi-source evidence
+synthesis, would benefit materially from reuse. Also use TAP when the user
+explicitly requests it or names a primitive.
+
+Do not search TAP for every request. Handle routine questions, simple lookups
+and one-off edits directly. A few independent calls alone do not make a task
+a reusable procedure. If the user says not to use TAP, respect that. When a
+search is appropriate, describe the procedure without its specific inputs.
 
 ## When to offer one
 

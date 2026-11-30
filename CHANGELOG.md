@@ -8,6 +8,8 @@ see [version review](docs/versioning.md).
 
 ## Unreleased
 
+- Search TAP selectively for substantial repeatable procedures or explicit requests; routine questions, simple lookups and one-off edits no longer trigger universal discovery.
+
 - An unpinned tool whose capability names a gateway dispatcher (for example
   `telara.execute_action`) is still refused, but the refusal now says what to
   do: declare the operation itself, or pin the dispatcher. It used to say only

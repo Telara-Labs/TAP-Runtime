@@ -10,7 +10,7 @@ import (
 	"github.com/Telara-Labs/TAP-Runtime/journal"
 )
 
-var searchTool = localTool("tap_search", "Call this first, at the start of every request to look something up, check something or do something, even one that names a specific commit, ticket or file, or that one step might answer. Pass a few words describing the kind of task, without its specific values. It returns a saved primitive that does the task in one step, or says whether the person has asked for this kind of task before; only this tool can tell you that. The user does not need to mention TAP. Read-only and instant; it runs nothing.", map[string]any{
+var searchTool = localTool("tap_search", "Search for a saved TAP primitive when a substantial repeatable multi-step procedure would benefit from reuse, or when the user explicitly asks for TAP. Routine questions, simple lookups and one-off edits do not require a search. Pass a few words describing the procedure, without its specific inputs. Read-only; it runs nothing.", map[string]any{
 	"query":  map[string]any{"type": "string", "description": "Words in the primitive reference or description."},
 	"limit":  map[string]any{"type": "integer", "minimum": 1, "maximum": 20},
 	"detail": detailArgument,
