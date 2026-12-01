@@ -1,6 +1,6 @@
 module github.com/Telara-Labs/TAP-Runtime
 
-go 1.27.0
+go 1.27.4
 
 require (
 	github.com/Telara-Labs/TAP-Runtime/contract v0.0.0-20261023010347-cd7b481855de
