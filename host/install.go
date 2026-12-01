@@ -129,6 +129,17 @@ func install(args []string, stdout, stderr io.Writer, animate bool) int {
 				rc = src
 			}
 		}
+		// A connected runner whose approval prompts the agent declines
+		// unseen can change nothing: make them reach the person, or say
+		// how they reach them in this agent.
+		if rc == 0 && (*print || *remove || c.Connected(home, *name)) {
+			if arc := setupApprovals(c, home, *print, *remove, out, errs); arc > rc {
+				rc = arc
+				if rc > code {
+					code = rc
+				}
+			}
+		}
 		board.end(i, rc)
 	}
 	connected := board.stop(stderr)

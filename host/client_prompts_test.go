@@ -7,24 +7,30 @@ import (
 	"testing"
 )
 
-func TestCodexApprovalPolicyIsReadFromItsConfig(t *testing.T) {
+func TestCodexPromptPolicyIsReadFromItsConfig(t *testing.T) {
 	cases := []struct {
-		name, config, where, value string
+		name, config, where string
+		state               promptState
 	}{
-		{"top level", "model = \"x\"\napproval_policy = \"never\"\n[mcp_servers.tap]\ncommand = \"tap\"\n", "its configuration", `"never"`},
-		{"single quotes", "approval_policy = 'never' # no prompts\n", "its configuration", `"never"`},
-		{"asks", "approval_policy = \"on-request\"\n", "its configuration", `"on-request"`},
-		{"unset", "[mcp_servers.tap]\napproval_policy = \"never\"\n", "", ""},
-		{"comment only", "# approval_policy = \"never\"\n", "", ""},
-		{"active profile wins", "profile = \"work\"\napproval_policy = \"on-request\"\n[profiles.work]\napproval_policy = \"never\"\n", `the active profile "work"`, `"never"`},
-		{"inactive profile ignored", "approval_policy = \"on-request\"\n[profiles.work]\napproval_policy = \"never\"\n", "its configuration", `"on-request"`},
-		{"inline table", "approval_policy = { granular = { mcp_elicitations = false } }\n", "its configuration", "{ granular = { mcp_elicitations = false } }"},
-		{"table", "[approval_policy.granular]\nmcp_elicitations = false\n", "its configuration", "table"},
+		{"unset asks", "model = \"x\"\n[mcp_servers.tap]\ncommand = \"tap\"\n", "", promptsShown},
+		{"never", "model = \"x\"\napproval_policy = \"never\"\n[mcp_servers.tap]\ncommand = \"tap\"\n", "its configuration", promptsDeclined},
+		{"single quotes", "approval_policy = 'never' # no prompts\n", "its configuration", promptsDeclined},
+		{"on-request", "approval_policy = \"on-request\"\n", "its configuration", promptsShown},
+		{"untrusted", "approval_policy = \"untrusted\"\n", "its configuration", promptsShown},
+		{"key in another table", "[mcp_servers.tap]\napproval_policy = \"never\"\n", "", promptsShown},
+		{"comment only", "# approval_policy = \"never\"\n", "", promptsShown},
+		{"active profile wins", "profile = \"work\"\napproval_policy = \"on-request\"\n[profiles.work]\napproval_policy = \"never\"\n", `the active profile "work"`, promptsDeclined},
+		{"inactive profile ignored", "approval_policy = \"on-request\"\n[profiles.work]\napproval_policy = \"never\"\n", "its configuration", promptsShown},
+		{"inline granular shows", "approval_policy = { granular = { rules = false, mcp_elicitations = true } }\n", "its configuration", promptsShown},
+		{"inline granular declines", "approval_policy = { granular = { mcp_elicitations = false } }\n", "its configuration", promptsDeclined},
+		{"inline granular silent", "approval_policy = { granular = { rules = false } }\n", "its configuration", promptsUnknown},
+		{"table granular declines", "[approval_policy.granular]\nmcp_elicitations = false\n", "its configuration", promptsDeclined},
+		{"table granular shows", "[approval_policy.granular]\nmcp_elicitations = true\n", "its configuration", promptsShown},
 	}
 	for _, c := range cases {
-		where, value := codexApprovalPolicy(c.config)
-		if where != c.where || value != c.value {
-			t.Errorf("%s: got (%q, %q), want (%q, %q)", c.name, where, value, c.where, c.value)
+		where, state, _ := codexPromptPolicy(c.config)
+		if where != c.where || state != c.state {
+			t.Errorf("%s: got (%q, %d), want (%q, %d)", c.name, where, state, c.where, c.state)
 		}
 	}
 }
@@ -36,7 +42,7 @@ func TestOnlyACodexConfigThatDeclinesPromptsGivesAHint(t *testing.T) {
 		t.Fatalf("no config gave a hint: %s", got)
 	}
 	writeHomeFile(t, home, ".codex/config.toml", "approval_policy = \"never\"\n")
-	if got := clientDeclinesPrompts("codex-mcp-client", home); !strings.Contains(got, `approval_policy = "never"`) || !strings.Contains(got, "on-request") {
+	if got := clientDeclinesPrompts("codex-mcp-client", home); !strings.Contains(got, `approval_policy = "never"`) || !strings.Contains(got, "tap install --client codex") {
 		t.Fatalf("hint does not name the setting and its fix: %s", got)
 	}
 	if got := clientDeclinesPrompts("claude-code", home); got != "" {

@@ -8,6 +8,17 @@ see [version review](docs/versioning.md).
 
 ## Unreleased
 
+- **`tap install` makes the runner's approval prompts reach the person.**
+  Codex with `approval_policy = "never"` (top level or the active profile),
+  or a granular policy that rejects or leaves out `mcp_elicitations`,
+  declined every approval prompt unseen, so a connected runner could change
+  nothing. Install now rewrites that one policy so Codex shows MCP approval
+  prompts and keeps rejecting everything else as before, keeps the original
+  in `config.toml.tap-backup` and in a comment, and `--remove` puts it back.
+  A `requirements.toml` that forbids the granular policy, or a form install
+  cannot change, is refused with the reason. Every other agent gets one line
+  saying how the runner's approval reaches the person there.
+
 - **A refusal under Codex says when Codex declined the prompt itself.** Codex
   advertises approval prompts, but with `approval_policy = "never"` (in its
   `config.toml` or the active profile) it declines every one without showing

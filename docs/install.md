@@ -222,6 +222,12 @@ named `tap` to every agent installed here:
 | Kilo CLI, OpenCode | one `mcp` entry merged into `~/.config/kilo/kilo.json` or `~/.config/opencode/opencode.json` |
 | VS Code | the TAP extension below |
 
+After connecting each agent, install makes the runner's approval prompts
+reach the person there, and prints one line per agent saying how: Codex's
+approval policy is changed if it declines them (see [Codex](#codex)), and
+for every other agent the line says where its prompts appear, or, for an
+agent that cannot show them, what runs and what is refused.
+
 A JSON or YAML file is changed only by adding (or, with `--remove`,
 removing) the `tap` entry: other servers and settings keep their values and
 order (and, in YAML, their comments), the original is kept once as
@@ -448,12 +454,21 @@ go run ./release verify --dir <downloaded release> --pub <trusted key file>
   [TAP Local](../README.md#tap-local-your-primitives-as-an-mcp-server).
   An interactive Codex session asks instead.
 - Codex shows the runner's approval prompts only when its approval policy
-  asks. With `approval_policy = "never"` (top level of
-  `~/.codex/config.toml`, `$CODEX_HOME/config.toml`, or the active profile)
-  Codex declines every prompt without showing it, so every change is
-  refused; a yes typed into the chat does not reach the runner. The refusal
-  says so and names the file. Set `approval_policy = "on-request"` and start
-  a new thread.
+  lets MCP elicitations through. With `approval_policy = "never"` (top level
+  of `~/.codex/config.toml`, `$CODEX_HOME/config.toml`, or the active
+  profile), or a granular policy that rejects or leaves out
+  `mcp_elicitations`, Codex declines every prompt without showing it; a yes
+  typed into the chat does not reach the runner. `tap install` changes that
+  one policy to
+  `{ granular = { sandbox_approval = false, rules = false, skill_approval = false, request_permissions = false, mcp_elicitations = true } }`
+  (for a granular policy, only `mcp_elicitations` is set to `true`), which
+  rejects everything else exactly as before and shows the runner's prompts.
+  The replaced line is kept in a comment above it and in
+  `config.toml.tap-backup`; `tap install --client codex --remove` puts it
+  back. If a `requirements.toml` does not allow the granular policy, install
+  refuses and says so. Start a new Codex thread after the change: a thread
+  keeps the policy it started with. A refusal under a declining policy names
+  the setting and the file.
 - In the tested Codex `read-only` sandbox, an MCP-started runner could download
   interpreters while a shell-started runner could not. Network access depends
   on the session's sandbox configuration. If downloading is unavailable, run

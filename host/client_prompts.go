@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -18,36 +19,70 @@ func clientDeclinesPrompts(clientName, home string) string {
 	if clientFor(clientName) != "codex" {
 		return ""
 	}
-	dir := os.Getenv("CODEX_HOME")
-	if dir == "" {
-		dir = filepath.Join(home, ".codex")
-	}
-	file := filepath.Join(dir, "config.toml")
+	file := codexConfigPath(home)
 	b, err := os.ReadFile(file)
 	if err != nil {
 		return ""
 	}
-	where, value := codexApprovalPolicy(string(b))
-	switch {
-	case value == "":
-		return ""
-	case value == `"never"`:
-		return fmt.Sprintf("Codex declines every approval prompt without showing it, because %s sets approval_policy = \"never\" in %s. Set it to \"on-request\" (or run the thread in a mode that asks), start a new Codex thread, and run this again; a yes given in the chat does not reach the runner", where, file)
-	case strings.HasPrefix(value, "{") || value == "table":
-		return fmt.Sprintf("%s sets a custom approval_policy in %s; if that policy does not allow MCP elicitations, Codex declines every approval prompt without showing it. Allow them (or set approval_policy = \"on-request\"), start a new Codex thread, and run this again", where, file)
+	where, state, value := codexPromptPolicy(string(b))
+	switch state {
+	case promptsDeclined:
+		return fmt.Sprintf("Codex declines every approval prompt without showing it, because %s sets approval_policy = %s in %s. Run `tap install --client codex` (it keeps everything else as it is and lets Codex show these prompts) or set approval_policy = \"on-request\", start a new Codex thread, and run this again; a yes given in the chat does not reach the runner", where, value, file)
+	case promptsUnknown:
+		return fmt.Sprintf("%s sets approval_policy = %s in %s, which does not say whether MCP elicitations are shown; if they are not, Codex declines every approval prompt without showing it. Run `tap install --client codex` to allow them, start a new Codex thread, and run this again", where, value, file)
 	}
 	return ""
 }
 
-// codexApprovalPolicy finds the approval_policy Codex uses from the text of
-// its config.toml: the active profile's (profile = "x" selects
-// [profiles.x]) over the top-level one. It returns where the value was set
-// and the value as written; a policy written as its own table is "table".
-// Only what decides approval_policy is read; this is not a TOML parser.
-func codexApprovalPolicy(text string) (where, value string) {
-	table := ""
-	profile := ""
-	top, inProfile := "", map[string]string{}
+// codexConfigPath is the config.toml Codex reads: $CODEX_HOME, else ~/.codex.
+func codexConfigPath(home string) string {
+	dir := os.Getenv("CODEX_HOME")
+	if dir == "" {
+		dir = filepath.Join(home, ".codex")
+	}
+	return filepath.Join(dir, "config.toml")
+}
+
+type promptState int
+
+const (
+	promptsShown    promptState = iota // unset (Codex's default asks), or a policy that asks
+	promptsDeclined                    // "never", or granular with mcp_elicitations = false
+	promptsUnknown                     // granular without mcp_elicitations, or a value not understood
+)
+
+var mcpElicitationsRe = regexp.MustCompile(`mcp_elicitations\s*=\s*(true|false)`)
+
+// codexPromptPolicy decides, from the text of Codex's config.toml, whether
+// Codex shows MCP elicitations: the active profile's approval_policy
+// (profile = "x" selects [profiles.x]) over the top-level one. It returns
+// where the deciding value was set and the value as written. Only what
+// decides approval_policy is read; this is not a TOML parser.
+func codexPromptPolicy(text string) (where string, state promptState, value string) {
+	type policy struct {
+		value       string // as written; "" when only a table form was seen
+		table       bool   // [approval_policy.granular] form
+		elicitation string // "true", "false" or "" from the table form
+	}
+	table, profile := "", ""
+	top := policy{}
+	profiles := map[string]*policy{}
+	at := func(t string) (*policy, string, bool) {
+		// The policy a table belongs to, and the rest of its name.
+		if t == "approval_policy" || strings.HasPrefix(t, "approval_policy.") {
+			return &top, strings.TrimPrefix(strings.TrimPrefix(t, "approval_policy"), "."), true
+		}
+		if name, ok := strings.CutPrefix(t, "profiles."); ok {
+			if p, rest, found := strings.Cut(name, ".approval_policy"); found && (rest == "" || strings.HasPrefix(rest, ".")) {
+				key := unquoteTOMLKey(p)
+				if profiles[key] == nil {
+					profiles[key] = &policy{}
+				}
+				return profiles[key], strings.TrimPrefix(rest, "."), true
+			}
+		}
+		return nil, "", false
+	}
 	for _, raw := range strings.Split(text, "\n") {
 		line := strings.TrimSpace(stripTOMLComment(raw))
 		if line == "" {
@@ -55,18 +90,8 @@ func codexApprovalPolicy(text string) (where, value string) {
 		}
 		if strings.HasPrefix(line, "[") {
 			table = strings.TrimSpace(strings.Trim(line, "[]"))
-			// [approval_policy.granular] or [profiles.x.approval_policy...]
-			if table == "approval_policy" || strings.HasPrefix(table, "approval_policy.") {
-				if top == "" {
-					top = "table"
-				}
-			}
-			if name, ok := strings.CutPrefix(table, "profiles."); ok {
-				if p, rest, found := strings.Cut(name, ".approval_policy"); found && (rest == "" || strings.HasPrefix(rest, ".")) {
-					if inProfile[unquoteTOMLKey(p)] == "" {
-						inProfile[unquoteTOMLKey(p)] = "table"
-					}
-				}
+			if p, _, ok := at(table); ok {
+				p.table = true
 			}
 			continue
 		}
@@ -79,18 +104,54 @@ func codexApprovalPolicy(text string) (where, value string) {
 		case table == "" && key == "profile":
 			profile = strings.Trim(val, `"'`)
 		case table == "" && key == "approval_policy":
-			top = val
+			top.value = normalizeTOMLString(val)
 		case strings.HasPrefix(table, "profiles.") && key == "approval_policy":
-			inProfile[unquoteTOMLKey(strings.TrimPrefix(table, "profiles."))] = val
+			name := unquoteTOMLKey(strings.TrimPrefix(table, "profiles."))
+			if profiles[name] == nil {
+				profiles[name] = &policy{}
+			}
+			profiles[name].value = normalizeTOMLString(val)
+		default:
+			if p, rest, ok := at(table); ok && rest == "granular" && key == "mcp_elicitations" {
+				p.elicitation = val
+			}
 		}
 	}
-	if profile != "" && inProfile[profile] != "" {
-		return fmt.Sprintf("the active profile %q", profile), normalizeTOMLString(inProfile[profile])
+	decide := func(p policy) (promptState, string) {
+		switch {
+		case p.value == `"never"`:
+			return promptsDeclined, p.value
+		case p.value == `"on-request"` || p.value == `"untrusted"` || p.value == `"on-failure"`:
+			return promptsShown, p.value
+		case strings.HasPrefix(p.value, "{"):
+			if m := mcpElicitationsRe.FindStringSubmatch(p.value); m != nil {
+				if m[1] == "true" {
+					return promptsShown, p.value
+				}
+				return promptsDeclined, p.value
+			}
+			return promptsUnknown, p.value
+		case p.table:
+			v := "a granular table"
+			switch p.elicitation {
+			case "true":
+				return promptsShown, v
+			case "false":
+				return promptsDeclined, v + " with mcp_elicitations = false"
+			}
+			return promptsUnknown, v
+		}
+		return promptsUnknown, p.value
 	}
-	if top != "" {
-		return "its configuration", normalizeTOMLString(top)
+	if p := profiles[profile]; profile != "" && p != nil && (p.value != "" || p.table) {
+		s, v := decide(*p)
+		return fmt.Sprintf("the active profile %q", profile), s, v
 	}
-	return "", ""
+	if top.value != "" || top.table {
+		s, v := decide(top)
+		return "its configuration", s, v
+	}
+	return "", promptsShown, ""
 }
 
 // normalizeTOMLString writes a single-quoted TOML string with double quotes,
