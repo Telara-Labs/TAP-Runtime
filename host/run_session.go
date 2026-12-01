@@ -219,6 +219,9 @@ func (s *runSession) serve() (*Result, string, error) {
 					}
 					if rp.Refused != "" {
 						s.result.Refused++
+						if rp.Gated {
+							s.result.Gated++
+						}
 					} else if !replayed && rq.Method != "tools" && rq.Method != "canwrite" {
 						s.result.Ran++
 						if rq.Method == "call" {

@@ -212,14 +212,17 @@ var errInterrupted = errors.New("the run was interrupted")
 
 // Result is what a run produced.
 type Result struct {
-	RunID     string
-	Replayed  int // requests answered from the record of an earlier run
-	Unknown   int // changes whose outcome nobody can state
-	Exit      int
-	Stdout    string
-	Stderr    string
-	Ran       int
-	Refused   int
+	RunID    string
+	Replayed int // requests answered from the record of an earlier run
+	Unknown  int // changes whose outcome nobody can state
+	Exit     int
+	Stdout   string
+	Stderr   string
+	Ran      int
+	Refused  int
+	// Gated counts the refusals whose only missing condition was a
+	// person's yes.
+	Gated     int
 	Admission *admission
 	// Calls counts the tool calls this run made (not replayed, not refused),
 	// FailedCalls those that failed, Elapsed the run's wall time and Inputs

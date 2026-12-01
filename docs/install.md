@@ -447,6 +447,13 @@ go run ./release verify --dir <downloaded release> --pub <trusted key file>
   and an ambiguous tool binding remain separate runner gates; see
   [TAP Local](../README.md#tap-local-your-primitives-as-an-mcp-server).
   An interactive Codex session asks instead.
+- Codex shows the runner's approval prompts only when its approval policy
+  asks. With `approval_policy = "never"` (top level of
+  `~/.codex/config.toml`, `$CODEX_HOME/config.toml`, or the active profile)
+  Codex declines every prompt without showing it, so every change is
+  refused; a yes typed into the chat does not reach the runner. The refusal
+  says so and names the file. Set `approval_policy = "on-request"` and start
+  a new thread.
 - In the tested Codex `read-only` sandbox, an MCP-started runner could download
   interpreters while a shell-started runner could not. Network access depends
   on the session's sandbox configuration. If downloading is unavailable, run

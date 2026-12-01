@@ -583,6 +583,11 @@ func (s *server) handle(m rpcMessage) {
 		}
 		if !autoTrusted {
 			if why := admitPackageTree(store, truster, packagePath, kids); why != "" {
+				if canElicit {
+					if hint := s.promptHint(); hint != "" {
+						why += ". " + hint
+					}
+				}
 				if notAuto != "" {
 					// Say which of the agent's own settings kept it from
 					// running: the approval belongs to the agent.
@@ -669,6 +674,11 @@ func (s *server) replyRun(id *json.RawMessage, res *Result, err error, canElicit
 	}
 	if !canElicit && res.Refused > 0 {
 		text += "\n[this client cannot show an approval prompt, so every change was refused]"
+	}
+	if canElicit && res.Gated > 0 {
+		if why := s.promptHint(); why != "" {
+			text += "\n[" + why + "]"
+		}
 	}
 	s.reply(id, map[string]any{"isError": res.Exit != 0 || res.Refused > 0 || res.Unknown > 0, "content": []any{map[string]any{"type": "text", "text": text}}})
 }

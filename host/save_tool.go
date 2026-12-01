@@ -112,7 +112,11 @@ func (s *server) handleSave(id *json.RawMessage, raw json.RawMessage, canElicit 
 		}
 		logf("save       %s without a TAP prompt: %s", ref, why)
 	} else if why := s.confirmSave(ref, dir, declares(m)); why != "" {
-		s.toolError(id, why+" "+ref)
+		msg := why + " " + ref
+		if hint := s.promptHint(); hint != "" {
+			msg += ". " + hint
+		}
+		s.toolError(id, msg)
 		return
 	}
 	var out, errOut bytes.Buffer

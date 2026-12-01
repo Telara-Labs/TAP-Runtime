@@ -8,6 +8,15 @@ see [version review](docs/versioning.md).
 
 ## Unreleased
 
+- **A refusal under Codex says when Codex declined the prompt itself.** Codex
+  advertises approval prompts, but with `approval_policy = "never"` (in its
+  `config.toml` or the active profile) it declines every one without showing
+  it, so a write came back with only "write tool needs approval" and nobody
+  could tell what to change. `tap_run`, a first-run trust refusal and
+  `tap_save` now name that setting, the file it is in, and the fix
+  (`"on-request"`, then a new thread). A custom granular policy gets the same
+  note, conditioned on whether it allows MCP elicitations.
+
 - Search TAP selectively for substantial repeatable procedures or explicit requests; routine questions, simple lookups and one-off edits no longer trigger universal discovery.
 
 - An unpinned tool whose capability names a gateway dispatcher (for example
