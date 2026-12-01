@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -32,6 +33,28 @@ func clientDeclinesPrompts(clientName, home string) string {
 		return fmt.Sprintf("%s sets approval_policy = %s in %s, which does not say whether MCP elicitations are shown; if they are not, Codex declines every approval prompt without showing it. Run `tap install --client codex` to allow them, start a new Codex thread, and run this again", where, value, file)
 	}
 	return ""
+}
+
+// canShowForms reports whether a client's elicitation capability covers the
+// form prompts the runner sends (a requestedSchema). Since MCP 2025-11-25 the
+// capability names its modes: {"form": {}} and/or {"url": {}}. An empty object
+// is the 2025-06-18 form, which meant form prompts. A client that declares
+// only "url" (Claude Desktop 7.37 does) cannot show the runner's question, so
+// it is treated as a client that cannot ask: never sent a form it would
+// reject, and every change refused with that reason.
+func canShowForms(raw json.RawMessage) bool {
+	if len(raw) == 0 || string(raw) == "null" {
+		return false
+	}
+	var modes map[string]json.RawMessage
+	if json.Unmarshal(raw, &modes) != nil {
+		return false
+	}
+	if len(modes) == 0 {
+		return true
+	}
+	_, form := modes["form"]
+	return form
 }
 
 // codexConfigPath is the config.toml Codex reads: $CODEX_HOME, else ~/.codex.

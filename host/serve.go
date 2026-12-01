@@ -424,7 +424,7 @@ func (s *server) handle(m rpcMessage) {
 		json.Unmarshal(m.Params, &p)
 		s.mu.Lock()
 		s.clientName, s.clientVersion = p.ClientInfo.Name, p.ClientInfo.Version
-		_, s.canElicit = p.Capabilities["elicitation"]
+		s.canElicit = canShowForms(p.Capabilities["elicitation"])
 		if s.history == nil {
 			s.history = s.histories.load(p.ClientInfo.Name)
 		}

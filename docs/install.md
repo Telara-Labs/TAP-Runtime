@@ -314,6 +314,42 @@ explicitly pin a server with `pin.server`, which narrows its portability.
 Without that pin, the same capability can bind to different compatible
 connections in different clients.
 
+## Which agents show the runner's approval prompts
+
+The runner asks before a change with an MCP **form** elicitation. An agent
+shows it only if it declares `elicitation` with form mode in its MCP
+handshake (`{"form": {}}`, or the older empty `{}`), and only in a mode where
+someone can answer. An agent that declares only URL mode cannot show the
+runner's question, so the runner treats it as one that cannot ask.
+"Measured" rows come from the handshake each agent sent a probe server on
+2026-12-01; the others come from the agent's own docs or source.
+
+| Agent | Form prompts | Where they are declined | Evidence |
+|---|---|---|---|
+| Claude Code 2.1.333 | yes (form, url) | `--permission-prompts none`; an `Elicitation` hook may answer | measured |
+| Codex 0.161 (CLI, desktop app) | yes (form, url) | `approval_policy = "never"`, or granular without `mcp_elicitations = true` (tap install fixes this); `codex exec` cancels | measured; source |
+| Copilot CLI 1.0.94 | yes (form, url) | `copilot -p` | measured |
+| Cursor 3.32 and cursor-agent 2026.10.22 | yes (form) | | measured |
+| OpenCode 2.4.1 | yes (form, url) | | measured; OpenCode 1.x has none |
+| VS Code Copilot 1.148 | yes (form, url) | Autopilot cancels; no active turn declines | docs, live test on 1.141 |
+| Goose | yes (form) | `goose run` | docs, live test on 1.53 |
+| Copilot in JetBrains, Visual Studio | yes | | vendor docs |
+| Kiro IDE, Kiro CLI 2.34+ (V3 sessions) | yes (form, url) | Kiro CLI V1/V2 engines | vendor docs |
+| Amp | yes (form, url) | subagents; remote servers only | vendor docs |
+| ChatGPT developer mode | yes (form) | | vendor docs |
+| Open WebUI, Cherry Studio v2, MCPJam 2.29+, MCP Inspector, fast-agent, Postman 11.79+ | yes | Postman CLI | source or docs |
+| Claude Desktop 7.37 | **no**: declares URL mode only | | measured |
+| Gemini CLI 0.62 | no: declares `roots` only; its own tool confirmation asks instead (TAP installs a hook) | | source |
+| Qwen Code 0.24 | no (later versions only for session-owned servers) | | source |
+| Kilo 7.8.3, Crush 0.97.1 | no | | measured |
+| Cline, Roo Code, Continue, Zed, LibreChat, LM Studio, 5ire | no | | source or docs |
+| Windsurf, Antigravity, Warp, Trae, Augment, Tabnine, Cody, Aider, claude.ai web | not established | | no primary evidence found |
+
+In an agent that cannot show the prompt, a primitive that only reads runs
+where the agent itself reads unasked, and every change is refused with that
+reason. `tap install` prints, for each agent it connects, which of these
+applies.
+
 ## Gemini CLI
 
 **Experimental.** Run live on Gemini CLI 0.63.0 with a Gemini API key, in

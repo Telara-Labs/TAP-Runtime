@@ -91,3 +91,23 @@ func TestARefusalUnderCodexNeverNamesTheSetting(t *testing.T) {
 		t.Fatalf("a person's no under a policy that asks was blamed on the policy:\n%s", out)
 	}
 }
+
+// The runner sends form prompts. A client that declares only URL prompts
+// (Claude Desktop 7.37) cannot show them and is treated as one that cannot
+// ask; the 2025-06-18 empty capability still means forms.
+func TestOnlyAClientThatDeclaresFormPromptsIsAsked(t *testing.T) {
+	cases := map[string]bool{
+		``:                     false,
+		`{}`:                   true,
+		`{"form":{}}`:          true,
+		`{"form":{},"url":{}}`: true,
+		`{"url":{}}`:           false,
+		`null`:                 false,
+		`"yes"`:                false,
+	}
+	for raw, want := range cases {
+		if got := canShowForms([]byte(raw)); got != want {
+			t.Errorf("%s: got %v, want %v", raw, got, want)
+		}
+	}
+}

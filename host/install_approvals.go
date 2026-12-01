@@ -50,11 +50,16 @@ func approvalRoute(id string) string {
 		return "approval prompts appear in VS Code, inline in the chat or as a notification."
 	case "gemini-cli":
 		return "Gemini CLI cannot show the runner's prompts; its own tool confirmation (the hook installed above) asks the person instead."
-	case "cursor", "cursor-cli", "windsurf":
-		// No setting in these agents is known to decline elicitations, and
-		// whether a version shows them is what it advertises when it connects.
-		return "it has no setting that declines the runner's approval prompts; if this version shows MCP elicitation they appear there, and if not, only reads run and each refused change says the agent cannot show a prompt."
-	case "opencode", "kilo", "crush":
+	case "cursor", "cursor-cli":
+		// Cursor 3.32 and cursor-agent 2026.10.22 declare elicitation {form}.
+		return "approval prompts appear in Cursor (it declares MCP form prompts)."
+	case "opencode":
+		// OpenCode 2.4.1 declares elicitation {form, url}.
+		return "OpenCode 2.4 and later declare MCP form prompts, so approval prompts appear there; an older OpenCode cannot show them, and there only reads run unasked and every change is refused."
+	case "windsurf":
+		return "whether Windsurf shows MCP form prompts is decided by what it declares when it connects: if it does, approval prompts appear there; if not, only reads run and each refused change says the agent cannot show a prompt."
+	case "kilo", "crush":
+		// Kilo 7.8.3 and Crush 0.97.1 declare no elicitation.
 		return "it cannot show the runner's approval prompts, so a primitive that only reads runs where the agent itself would read unasked, and every change is refused."
 	}
 	return ""

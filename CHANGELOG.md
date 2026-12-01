@@ -8,6 +8,15 @@ see [version review](docs/versioning.md).
 
 ## Unreleased
 
+- **An agent that declares only URL prompts is no longer sent a form.** The
+  runner asks with form prompts. Claude Desktop 7.37 declares elicitation in
+  URL mode only, and the runner used to treat any elicitation as enough, so it
+  sent a question the app could not show. Such an agent is now treated as one
+  that cannot ask: reads run where it reads unasked, and each refused change
+  says why. `docs/install.md` lists which agents show the runner's prompts,
+  measured from each agent's MCP handshake where it is installed here.
+  `tap install` now says OpenCode 2.4+ and Cursor show them.
+
 - **`tap install` makes the runner's approval prompts reach the person.**
   Codex with `approval_policy = "never"` (top level or the active profile),
   or a granular policy that rejects or leaves out `mcp_elicitations`,
