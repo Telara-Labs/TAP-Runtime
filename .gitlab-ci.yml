@@ -69,7 +69,7 @@ default:
 
 linux-amd64:
   stage: verify
-  image: golang:1.27.4
+  image: golang:1.27.5
   script: *suite
 
 # Published-artifact acceptance on the existing native GCP runner, when
@@ -77,7 +77,7 @@ linux-amd64:
 # version is set by the release command; no separate CI version setting.
 published-acceptance-linux-amd64:
   stage: verify
-  image: golang:1.27.4
+  image: golang:1.27.5
   when: manual
   allow_failure: true
   timeout: 30m
@@ -88,7 +88,7 @@ published-acceptance-linux-amd64:
 
 linux-arm64:
   stage: verify
-  image: golang:1.27.4
+  image: golang:1.27.5
   tags: [telara-arm64]
   script:
     - uname -m
@@ -124,7 +124,7 @@ redaction-race:
   stage: verify
   when: manual
   allow_failure: true
-  image: golang:1.27.4
+  image: golang:1.27.5
   parallel: 6
   timeout: 40m
   artifacts:
@@ -144,7 +144,7 @@ redaction-race:
 
 redaction-cost:
   stage: verify
-  image: golang:1.27.4
+  image: golang:1.27.5
   timeout: 15m
   artifacts:
     when: always

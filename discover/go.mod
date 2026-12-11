@@ -4,7 +4,7 @@ module github.com/Telara-Labs/TAP-Runtime/discover
 // module for `telara tap discover`, and must not inherit the runner's
 // dependencies by doing so. It reads local files only; see
 // TestPackageCannotReachTheNetwork.
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/Telara-Labs/TAP-Runtime/contract v0.0.0-20261013143224-fafad389ed21
