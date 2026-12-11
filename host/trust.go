@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -17,21 +19,26 @@ import (
 	mf "github.com/Telara-Labs/TAP-Runtime/contract/manifest"
 )
 
-// tap_run takes a package path from the model. A model
-// that has been steered can write a primitive anywhere and ask for it to be
-// run. So the first time this machine is asked to run a particular package,
-// the person sees what it declares and says yes or no, or trusts it through
-// the owner CLI before using a client that cannot ask. The answer is kept by
-// the package's digest: edit the manifest or the program and it is asked about again.
-
 // userConfigDir is where the runner keeps what a person has chosen. A test
 // replaces it, so no test writes into a real user's configuration.
 var userConfigDir = os.UserConfigDir
 
-// packageDigest is the digest of a package as a run records it: its manifest
-// and its entrypoint.
+// packageDigest parses and hashes the same manifest bytes so the declarations
+// shown for consent correspond to the digest being trusted.
 func packageDigest(dir string) (digest string, m *mf.Manifest, err error) {
-	return mf.RunDigest(dir)
+	raw, err := os.ReadFile(filepath.Join(dir, "primitive.yaml"))
+	if err != nil {
+		return "", nil, err
+	}
+	m, err = mf.Parse(raw)
+	if err != nil {
+		return "", nil, err
+	}
+	script, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(m.Execution.Entrypoint)))
+	if err != nil {
+		return "", nil, err
+	}
+	return mf.RunDigestOf(raw, script), m, nil
 }
 
 // needsPackageTrust is true when the program can act outside the mediated MCP
@@ -170,25 +177,37 @@ func admitPackage(store *trustStore, ask Truster, dir string) (refusal string) {
 func admitPackageTree(store *trustStore, ask Truster, dir string, kids []*useNode) (refusal string) {
 	digest, m, err := packageDigest(dir)
 	if err != nil {
-		return "" // Run reports a package that cannot be read
+		return fmt.Sprintf("cannot read package for trust: %v", err)
 	}
+	return admitExactPackageTree(store, ask, dir, digest, m, kids)
+}
+
+func admitExactPackageTree(store *trustStore, ask Truster, dir, digest string, m *mf.Manifest, kids []*useNode) string {
 	nodes := flattenUses(kids, "")
-	need := needsPackageTrust(m) && !store.has(digest)
+	all := store.load()
+	var commands []string
+	if _, trusted := all[digest]; needsPackageTrust(m) && !trusted {
+		commands = append(commands, trustRecoveryCommand(store.path, dir, digest))
+	}
 	for _, n := range nodes {
-		if needsPackageTrust(n.Manifest) && !store.has(n.Digest) {
-			need = true
+		if _, trusted := all[n.Digest]; needsPackageTrust(n.Manifest) && !trusted {
+			commands = append(commands, trustRecoveryCommand(store.path, n.Path, n.Digest))
 		}
 	}
-	if !need {
+	if len(commands) == 0 {
 		return ""
 	}
 	declared := declares(m)
 	for _, n := range nodes {
-		declared += fmt.Sprintf("\nuses %s (%s@%s):\n  %s", n.Name, n.Ref, n.Version, strings.ReplaceAll(declares(n.Manifest), "\n", "\n  "))
+		declared += fmt.Sprintf("\nuses %s (%s@%s):\n  digest %s\n  %s", n.Name, n.Ref, n.Version, n.Digest, strings.ReplaceAll(declares(n.Manifest), "\n", "\n  "))
 	}
 	abs, _ := filepath.Abs(dir)
-	if ask == nil || !ask(m.Metadata.Name, m.Metadata.Publisher, m.Metadata.Version, abs, digest[:12], declared) {
-		return fmt.Sprintf("the person did not agree to run %s from %s; in a client that cannot show this question, review the package and run: tap trust %q", m.Metadata.Name, abs, abs)
+	if ask == nil || !ask(m.Metadata.Name, m.Metadata.Publisher, m.Metadata.Version, abs, digest, declared) {
+		refusal := fmt.Sprintf("the person did not agree to run %s (digest %s)", m.Metadata.Name, digest)
+		if store.path == "" {
+			return refusal + "; the runner has no user configuration directory for terminal trust"
+		}
+		return fmt.Sprintf("%s. If your client cannot show the question, run the following in your own terminal on the machine running TAP. Review each package before confirming. The runner checks %q.\n%s", refusal, store.path, strings.Join(commands, "\n"))
 	}
 	if needsPackageTrust(m) {
 		if err := store.add(digest, m.Metadata.Name, abs); err != nil {
@@ -203,17 +222,27 @@ func admitPackageTree(store *trustStore, ask Truster, dir string, kids []*useNod
 	return ""
 }
 
+func trustRecoveryCommand(storePath, dir, digest string) string {
+	configDir, _ := filepath.Abs(filepath.Dir(filepath.Dir(storePath)))
+	abs, _ := filepath.Abs(dir)
+	quoteArg := func(arg string) string {
+		if runtime.GOOS == "windows" {
+			return "'" + strings.ReplaceAll(arg, "'", "''") + "'"
+		}
+		return "'" + strings.ReplaceAll(arg, "'", `'\''`) + "'"
+	}
+	return fmt.Sprintf("tap trust --config-dir %s --digest %s -- %s", quoteArg(configDir), digest, quoteArg(abs))
+}
+
 func newTrustStore() *trustStore { return &trustStore{path: defaultTrustPath()} }
 
-// trustCommand is `tap trust`: agree, ahead of time, to run a package, so a
-// client that cannot show the first-run question (a headless `claude -p`, a
-// script) can still run it. Found testing: with no window to answer it, the
-// question was declined and the primitive could not run at all.
+// trustCommand records owner consent for one exact package.
 func trustCommand(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("tap trust", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	var origins stringList
 	fs.Var(&origins, "fetch-origin", "also permit requests to this exact declared origin for this package digest; repeat for each origin")
+	expected := fs.String("digest", "", "require this exact package digest before asking for consent")
 	list := fs.Bool("list", false, "list trusted packages and fetch grants")
 	forget := fs.String("forget", "", "forget a trusted digest prefix, including its fetch grants")
 	if err := fs.Parse(args); err != nil {
@@ -221,8 +250,8 @@ func trustCommand(args []string, stdout, stderr io.Writer) int {
 	}
 	args = fs.Args()
 	if *list || *forget != "" {
-		if len(args) != 0 || len(origins) != 0 || (*list && *forget != "") {
-			fmt.Fprintln(stderr, "tap trust: --list and --forget cannot be combined with a package or fetch grants")
+		if len(args) != 0 || len(origins) != 0 || *expected != "" || (*list && *forget != "") {
+			fmt.Fprintln(stderr, "tap trust: --list and --forget cannot be combined with a package, digest or fetch grants")
 			return 2
 		}
 		if *list {
@@ -273,9 +302,20 @@ func trustCommand(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "forgot %d package(s)\n", removed)
 		return 0
 	case len(args) == 1 && !strings.HasPrefix(args[0], "-"):
+		if *expected != "" {
+			decoded, err := hex.DecodeString(*expected)
+			if err != nil || len(decoded) != 32 || *expected != strings.ToLower(*expected) {
+				fmt.Fprintln(stderr, "tap trust: --digest needs the full lowercase SHA-256 digest from tap_load or tap_run")
+				return 2
+			}
+		}
 		digest, m, err := packageDigest(args[0])
 		if err != nil {
 			fmt.Fprintln(stderr, "tap trust:", err)
+			return 1
+		}
+		if *expected != "" && *expected != digest {
+			fmt.Fprintf(stderr, "tap trust: expected digest %s, but this TAP binary read %s. Check the package and runner version before retrying.\n", *expected, digest)
 			return 1
 		}
 		abs, _ := filepath.Abs(args[0])
@@ -285,7 +325,7 @@ func trustCommand(args []string, stdout, stderr io.Writer) int {
 				return 1
 			}
 		}
-		summary := fmt.Sprintf("%s v%s by %s (digest %s)\n%s", m.Metadata.Name, m.Metadata.Version, m.Metadata.Publisher, digest[:12], declares(m))
+		summary := fmt.Sprintf("%s v%s by %s (digest %s)\nPackage: %s\nTrust store: %s\n%s", m.Metadata.Name, m.Metadata.Version, m.Metadata.Publisher, digest, abs, store.path, declares(m))
 		for _, origin := range origins {
 			summary += "\nand requests to " + origin + " (URLs, headers and bodies can send data there)"
 		}
@@ -309,7 +349,7 @@ func trustCommand(args []string, stdout, stderr io.Writer) int {
 		}
 		return 0
 	}
-	fmt.Fprintln(stderr, "usage: tap trust [--fetch-origin ORIGIN] PACKAGE-DIR\n       tap trust --list\n       tap trust --forget DIGEST-PREFIX")
+	fmt.Fprintln(stderr, "usage: tap trust [--config-dir DIR] [--digest DIGEST] [--fetch-origin ORIGIN] PACKAGE-DIR\n       tap trust --list\n       tap trust --forget DIGEST-PREFIX")
 	return 2
 }
 

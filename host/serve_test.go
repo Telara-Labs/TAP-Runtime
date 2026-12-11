@@ -441,9 +441,13 @@ func TestADeclinedPackageIsNotRun(t *testing.T) {
 	dir := inDir(t)
 	c := startServer(t, true, accept)
 	c.noTrust = true
-	r := c.call("tools/call", map[string]any{"name": "tap_run", "arguments": c.stagePackage(writePackage(t, writeManifest, writeScript))})
+	args := c.stagePackage(writePackage(t, writeManifest, writeScript))
+	r := c.call("tools/call", map[string]any{"name": "tap_run", "arguments": args})
 	if r["isError"] != true {
 		t.Fatalf("a package the person declined was run: %v", r)
+	}
+	if len(c.trust) != 1 || !strings.Contains(c.trust[0], args["digest"].(string)) {
+		t.Fatalf("the approval form did not name the exact digest: %v", c.trust)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "out", "a.txt")); err == nil {
 		t.Fatal("a declined package wrote a file")
@@ -459,6 +463,64 @@ func TestAClientThatCannotAskRefusesAnUntrustedPackage(t *testing.T) {
 	out := c.run(writePackage(t, writeManifest, writeScript))
 	if len(c.trust) != 0 || !strings.Contains(out, "did not agree to run") || !strings.Contains(out, "tap trust") {
 		t.Fatalf("non-eliciting client did not refuse with owner trust instructions: %s; questions=%v", out, c.trust)
+	}
+}
+
+func TestHeadlessMCPChecksExactOwnerTrustOnRetry(t *testing.T) {
+	dir := inDir(t)
+	cfg := filepath.Join(t.TempDir(), "runner settings")
+	c := startServerArgs(t, false, nil, "--config-dir", cfg)
+	script := "echo ready\necho example > out/a.txt && echo written || echo 'write refused'\n"
+	pkg := writePackage(t, writeManifest, script)
+	args := c.stagePackage(pkg)
+	digest := args["digest"].(string)
+	legacy := sha256.Sum256([]byte(writeManifest + script))
+	store := newTrustStore()
+	if err := store.add(hex.EncodeToString(legacy[:]), "writer", pkg); err != nil {
+		t.Fatal(err)
+	}
+	run := func() map[string]any {
+		return c.call("tools/call", map[string]any{"name": "tap_run", "arguments": args})
+	}
+	refused := run()
+	body := refused["content"].([]any)[0].(map[string]any)["text"].(string)
+	staged, err := filepath.Glob(filepath.Join(c.catalogRoot, "*"))
+	if err != nil || len(staged) != 1 {
+		t.Fatalf("wanted one staged package, got %v: %v", staged, err)
+	}
+	canonical, err := filepath.EvalSymlinks(staged[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := trustRecoveryCommand(store.path, canonical, digest)
+	if refused["isError"] != true || !strings.Contains(body, store.path) ||
+		!strings.Contains("\n"+body+"\n", "\n"+command+"\n") {
+		t.Fatalf("legacy trust did not produce an exact recovery command: %v", refused)
+	}
+
+	previous := confirmTrust
+	defer func() { confirmTrust = previous }()
+	asked := 0
+	confirmTrust = func(summary string) (bool, error) {
+		asked++
+		return strings.Contains(summary, digest) && strings.Contains(summary, store.path) &&
+			strings.Contains(summary, "files: out (write)"), nil
+	}
+	var stdout, stderr bytes.Buffer
+	if code := trustCommand([]string{"--digest", hex.EncodeToString(legacy[:]), "--", pkg}, &stdout, &stderr); code != 1 || asked != 0 || store.has(digest) {
+		t.Fatalf("digest mismatch reached consent or saved trust: code=%d asked=%d stderr=%s", code, asked, &stderr)
+	}
+	if code := trustCommand([]string{"--digest", digest, "--", pkg}, &stdout, &stderr); code != 0 || asked != 1 || !store.has(digest) {
+		t.Fatalf("exact owner trust failed: code=%d asked=%d stderr=%s", code, asked, &stderr)
+	}
+	result := run()
+	body = fmt.Sprint(result["content"])
+	if result["isError"] != true || !strings.Contains(body, "ready") ||
+		!strings.Contains(body, "write refused") || !strings.Contains(body, "write needs approval") {
+		t.Fatalf("headless retry did not run with the write gate intact: %v", result)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "out", "a.txt")); !os.IsNotExist(err) {
+		t.Fatalf("headless retry touched a write target: %v", err)
 	}
 }
 

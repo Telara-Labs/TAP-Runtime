@@ -885,6 +885,10 @@ func TestFirstRunTrustShowsTheWholeTreeAndTrustsEachPinnedChild(t *testing.T) {
 	// A tree whose parent is trusted but whose child is not asks again.
 	partial := &trustStore{path: filepath.Join(t.TempDir(), "trusted.json")}
 	partial.add(self, "boss", boss)
+	if why := admitPackageTree(partial, nil, boss, kids); strings.Contains(why, "--digest "+self) ||
+		!strings.Contains(why, "--digest "+midDigest) || !strings.Contains(why, "--digest "+kidDigest) {
+		t.Fatalf("the terminal instructions did not cover all missing child grants: %s", why)
+	}
 	if why := admitPackageTree(partial, ask, boss, kids); why != "" || len(declared) != 2 || !partial.has(kidDigest) {
 		t.Fatalf("an untrusted child was run unasked: %q, %d questions", why, len(declared))
 	}

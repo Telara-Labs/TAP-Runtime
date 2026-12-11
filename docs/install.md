@@ -489,6 +489,15 @@ go run ./release verify --dir <downloaded release> --pub <trusted key file>
   and an ambiguous tool binding remain separate runner gates; see
   [TAP Local](../README.md#tap-local-your-primitives-as-an-mcp-server).
   An interactive Codex session asks instead.
+- TAP remembers package consent by the full digest of the installed manifest
+  and program. A client that can show MCP forms asks in the conversation.
+  When a client cannot show the form, the refusal prints the runner's trust
+  store and an exact `tap trust --config-dir DIR --digest DIGEST -- PACKAGE-DIR`
+  command. Run it in your own terminal on the runner's machine and confirm
+  after reviewing the package. TAP checks the digest before asking and the
+  same running session can pick up the grant on retry. Older TAP digests
+  require fresh consent. The package grant leaves separate approvals for
+  its actions in place.
 - Codex shows the runner's approval prompts only when its approval policy
   lets MCP elicitations through. With `approval_policy = "never"` (top level
   of `~/.codex/config.toml`, `$CODEX_HOME/config.toml`, or the active

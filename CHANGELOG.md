@@ -8,6 +8,10 @@ see [version review](docs/versioning.md).
 
 ## Unreleased
 
+- First-run trust refusals show the runner's trust store and give a terminal
+  command that verifies the full package digest before asking for consent.
+  Clients that show the TAP form can approve the exact package in place.
+
 - **An agent that declares only URL prompts is no longer sent a form.** The
   runner asks with form prompts. Claude Desktop 7.37 declares elicitation in
   URL mode only, and the runner used to treat any elicitation as enough, so it

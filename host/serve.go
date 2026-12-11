@@ -12,7 +12,6 @@ import (
 	"sync"
 
 	"github.com/Telara-Labs/TAP-Runtime/bridge"
-	mf "github.com/Telara-Labs/TAP-Runtime/contract/manifest"
 )
 
 // serve runs the runner as an MCP server over standard input and output, so
@@ -498,35 +497,38 @@ func (s *server) handle(m rpcMessage) {
 			s.toolError(m.ID, err.Error())
 			return
 		}
-		// What the primitive uses is found, and checked, before anything is
-		// asked of the person.
+		digest, loaded, err := packageDigest(packagePath)
+		if err != nil {
+			s.toolError(m.ID, err.Error())
+			return
+		}
+		if args.Digest != "" && args.Digest != digest {
+			s.toolError(m.ID, "the selected primitive changed since discovery; search again")
+			return
+		}
+		args.Digest = digest
+		if why := checkRunArgs(loaded, args.Args); why != "" {
+			s.toolError(m.ID, why)
+			return
+		}
+		if why := attestationRefusal(packagePath, loaded); why != "" {
+			s.toolError(m.ID, why)
+			return
+		}
 		var kids []*useNode
-		if loaded, err := mf.Load(packagePath); err == nil {
-			if why := checkRunArgs(loaded, args.Args); why != "" {
-				s.toolError(m.ID, why)
+		if len(loaded.Uses) > 0 {
+			entries, err := s.catalog()
+			if err == nil {
+				kids, err = resolveUses(entries, loaded, digest)
+			}
+			if err != nil {
+				s.toolError(m.ID, err.Error())
 				return
 			}
-			if why := attestationRefusal(packagePath, loaded); why != "" {
-				s.toolError(m.ID, why)
-				return
-			}
-			if len(loaded.Uses) > 0 {
-				entries, err := s.catalog()
-				if err == nil {
-					var self string
-					if self, _, err = packageDigest(packagePath); err == nil {
-						kids, err = resolveUses(entries, loaded, self)
-					}
-				}
-				if err != nil {
-					s.toolError(m.ID, err.Error())
+			for _, n := range flattenUses(kids, "") {
+				if why := attestationRefusal(n.Path, n.Manifest); why != "" {
+					s.toolError(m.ID, why)
 					return
-				}
-				for _, n := range flattenUses(kids, "") {
-					if why := attestationRefusal(n.Path, n.Manifest); why != "" {
-						s.toolError(m.ID, why)
-						return
-					}
 				}
 			}
 		}
@@ -547,25 +549,23 @@ func (s *server) handle(m rpcMessage) {
 		autoTrusted, notAuto := false, ""
 		var confirmedReads []string
 		if !canElicit {
-			if _, pm, err := packageDigest(packagePath); err == nil {
-				home, _ := os.UserHomeDir()
-				ok, because := autoTrustReads(pm, name, home, s.agentPid)
-				// Every primitive beneath it must qualify too.
-				for _, n := range flattenUses(kids, "") {
-					if !ok {
-						break
-					}
-					ok, because = autoTrustReads(n.Manifest, name, home, s.agentPid)
-					if ok {
-						childKinds[n.Digest] = readFetchKinds(n.Manifest)
-					}
+			home, _ := os.UserHomeDir()
+			ok, because := autoTrustReads(loaded, name, home, s.agentPid)
+			// Every primitive beneath it must qualify too.
+			for _, n := range flattenUses(kids, "") {
+				if !ok {
+					break
 				}
+				ok, because = autoTrustReads(n.Manifest, name, home, s.agentPid)
 				if ok {
-					autoTrusted, autoKinds = true, readFetchKinds(pm)
-					logf("trust      %s runs without a prompt: it only reads, and %s", pm.Metadata.Name, because)
-				} else {
-					notAuto = because
+					childKinds[n.Digest] = readFetchKinds(n.Manifest)
 				}
+			}
+			if ok {
+				autoTrusted, autoKinds = true, readFetchKinds(loaded)
+				logf("trust      %s runs without a prompt: it only reads, and %s", loaded.Metadata.Name, because)
+			} else {
+				notAuto = because
 			}
 			// Gemini CLI asked the person before this call, with the
 			// package's declarations (gemini_confirm.go): their yes trusts
@@ -573,42 +573,32 @@ func (s *server) handle(m rpcMessage) {
 			// prompt's answer is.
 			if confirmed, why := s.geminiConfirmed("tap_run", p.Arguments); confirmed {
 				truster = func(string, string, string, string, string, string) bool { return true }
-				if _, pm, err := packageDigest(packagePath); err == nil {
-					confirmedReads = readFetchKinds(pm)
-				}
+				confirmedReads = readFetchKinds(loaded)
 				logf("trust      %s: the person allowed it in Gemini CLI's own confirmation", packagePath)
 			} else if why != "" && notAuto != "" {
 				notAuto += "; " + why
 			}
 		}
 		if !autoTrusted {
-			if why := admitPackageTree(store, truster, packagePath, kids); why != "" {
+			if why := admitExactPackageTree(store, truster, packagePath, digest, loaded, kids); why != "" {
 				if canElicit {
 					if hint := s.promptHint(); hint != "" {
-						why += ". " + hint
+						why += "\n\n" + hint
 					}
 				}
 				if notAuto != "" {
 					// Say which of the agent's own settings kept it from
 					// running: the approval belongs to the agent.
-					why += ". It did not run without asking because " + notAuto + "; a primitive that only reads runs unasked where the agent itself would do the same unasked"
+					why += "\n\nIt did not run without asking because " + notAuto + "; a primitive that only reads runs unasked where the agent itself would do the same unasked"
 				}
 				s.reply(m.ID, map[string]any{"isError": true, "content": []any{map[string]any{"type": "text", "text": why}}})
 				return
 			}
 		}
-		digest, _, err := packageDigest(packagePath)
-		if err != nil {
-			s.toolError(m.ID, err.Error())
-			return
-		}
 		for _, kind := range confirmedReads {
 			if err := store.addFetchGrant(digest, kind); err != nil {
 				logf("trust      could not keep the approval %q: %v", kind, err)
 			}
-		}
-		if args.Digest == "" {
-			args.Digest = digest
 		}
 		o := Options{
 			Package: packagePath, ExpectedDigest: args.Digest, Args: args.Args, Journal: s.journal, Approve: approve, Choose: choose, AskTool: s.toolAsker(canElicit),
