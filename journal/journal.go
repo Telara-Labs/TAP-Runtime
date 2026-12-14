@@ -10,12 +10,6 @@
 // It is tiered. The index holds one line for the start and one for the end of
 // each request. A result too large for a line is stored once, by its digest,
 // beside the index. Nothing is ever rewritten or compacted.
-//
-// PROPOSED, not ruled: the design this implements belongs to. The
-// journal in telara-agents/tap-runtime/journal carries leases, fencing tokens
-// and idempotency keys built for manifest v2's policy store. This package
-// does not replace those; it is what the v3 runner needs to resume. The two
-// are reconciled when that code moves here.
 package journal
 
 import (
@@ -196,8 +190,10 @@ func Open(root, runID string) (*Journal, error) {
 	sawHeader, finished := false, false
 	for sc.Scan() {
 		var r Record
-		if json.Unmarshal(sc.Bytes(), &r) != nil {
-			continue
+		if err := json.Unmarshal(sc.Bytes(), &r); err != nil {
+			raw.Close()
+			lease.Release()
+			return nil, fmt.Errorf("run %s has an unreadable journal record: %w", runID, err)
 		}
 		switch r.Phase {
 		case "header":
@@ -443,7 +439,10 @@ func FinishedReply(root, runID string) (reply []byte, outcome string, finished b
 	var fin Record
 	for sc.Scan() {
 		var r Record
-		if json.Unmarshal(sc.Bytes(), &r) == nil && r.Phase == "finish" {
+		if err := json.Unmarshal(sc.Bytes(), &r); err != nil {
+			return nil, "", false, fmt.Errorf("run %s has an unreadable journal record: %w", runID, err)
+		}
+		if r.Phase == "finish" {
 			fin, finished = r, true
 		}
 	}

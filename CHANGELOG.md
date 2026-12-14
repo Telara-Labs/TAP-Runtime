@@ -8,6 +8,11 @@ see [version review](docs/versioning.md).
 
 ## Unreleased
 
+- Approval refusals retain the client response, including through nested run
+  recovery and replay. Timed-out forms are cancelled and late answers cannot
+  authorize a write. Saved Codex settings are reported separately from the
+  effective session policy.
+
 - First-run trust refusals show the runner's trust store and give a terminal
   command that verifies the full package digest before asking for consent.
   Clients that show the TAP form can approve the exact package in place.
@@ -21,25 +26,23 @@ see [version review](docs/versioning.md).
   measured from each agent's MCP handshake where it is installed here.
   `tap install` now says OpenCode 2.4+ and Cursor show them.
 
-- **`tap install` makes the runner's approval prompts reach the person.**
+- **`tap install` configures Codex to allow MCP approval prompts.**
   Codex with `approval_policy = "never"` (top level or the active profile),
   or a granular policy that rejects or leaves out `mcp_elicitations`,
   declined every approval prompt unseen, so a connected runner could change
-  nothing. Install now rewrites that one policy so Codex shows MCP approval
-  prompts and keeps rejecting everything else as before, keeps the original
+  nothing. Install rewrites that saved policy to allow MCP approval prompts,
+  while an effective session or administrator policy can still override it. It keeps the original
   in `config.toml.tap-backup` and in a comment, and `--remove` puts it back.
   A `requirements.toml` that forbids the granular policy, or a form install
   cannot change, is refused with the reason. Every other agent gets one line
   saying how the runner's approval reaches the person there.
 
-- **A refusal under Codex says when Codex declined the prompt itself.** Codex
+- **A refusal under Codex reports the client response.** Codex
   advertises approval prompts, but with `approval_policy = "never"` (in its
   `config.toml` or the active profile) it declines every one without showing
-  it, so a write came back with only "write tool needs approval" and nobody
-  could tell what to change. `tap_run`, a first-run trust refusal and
-  `tap_save` now name that setting, the file it is in, and the fix
-  (`"on-request"`, then a new thread). A custom granular policy gets the same
-  note, conditioned on whether it allows MCP elicitations.
+  it. TAP reports a client decline without asserting that a person saw the
+  form, and identifies a relevant saved setting as a possible cause. The
+  effective session policy may differ from the saved configuration.
 
 - Search TAP selectively for substantial repeatable procedures or explicit requests; routine questions, simple lookups and one-off edits no longer trigger universal discovery.
 

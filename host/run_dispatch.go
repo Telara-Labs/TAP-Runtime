@@ -149,15 +149,17 @@ func (d *requestDispatcher) runUse(rq request) reply {
 	if resume && d.runsRoot != "" {
 		switch stored, _, finished, err := journal.FinishedReply(d.runsRoot, childID); {
 		case err != nil && errors.Is(err, os.ErrNotExist):
-			resume = false // it never got as far as a record
+			info.unknown = 1
+			return reply{Unknown: true, Refused: fmt.Sprintf("child run %s has no record; its outcome is unknown and it will not be repeated", childID)}
 		case err == nil && finished && len(stored) > 0:
 			// It finished and the answer was lost on the way back.
 			var sr storedResult
-			if json.Unmarshal(stored, &sr) == nil {
-				info.unknown = sr.Unknown
-				info.run = &ChildRun{Alias: node.Alias, Ref: node.Ref, Digest: node.Digest, RunID: childID, Exit: sr.Exit, Unknown: sr.Unknown}
-				return childReply(node, sr)
+			if decodeErr := json.Unmarshal(stored, &sr); decodeErr != nil {
+				return reply{Refused: fmt.Sprintf("cannot read completed child %s: %v", childID, decodeErr)}
 			}
+			info.unknown = sr.Unknown
+			info.run = &ChildRun{Alias: node.Alias, Ref: node.Ref, Digest: node.Digest, RunID: childID, Exit: sr.Exit, Unknown: sr.Unknown, ApprovalFailures: sr.recoveredApprovalFailures()}
+			return childReply(node, sr)
 		case err == nil && finished:
 			// An older record kept no output. Reading again is safe only for a
 			// primitive that cannot change anything.
@@ -167,6 +169,8 @@ func (d *requestDispatcher) runUse(rq request) reply {
 			}
 			resume = false
 			childID = journal.NewRunID(time.Now().UTC())
+		case err != nil:
+			return reply{Refused: fmt.Sprintf("cannot read child run %s: %v", childID, err)}
 		}
 	}
 	auth := childAuth{}
@@ -210,9 +214,9 @@ func (d *requestDispatcher) runUse(rq request) reply {
 	info.run = &ChildRun{
 		Alias: node.Alias, Ref: node.Ref, Digest: node.Digest, RunID: cres.RunID, Exit: cres.Exit,
 		Calls: cres.Calls, FailedCalls: cres.FailedCalls, Refused: cres.Refused, Unknown: cres.Unknown,
-		Elapsed: cres.Elapsed, Children: cres.Children,
+		Elapsed: cres.Elapsed, Children: cres.Children, ApprovalFailures: cres.ApprovalFailures,
 	}
-	return childReply(node, storedResult{Exit: cres.Exit, Stdout: cres.Stdout, Stderr: cres.Stderr, Unknown: cres.Unknown})
+	return childReply(node, storedResult{Exit: cres.Exit, Stdout: cres.Stdout, Stderr: cres.Stderr, Unknown: cres.Unknown, ApprovalFailures: cres.ApprovalFailures})
 }
 
 func (d *requestDispatcher) dispatch(rq request) reply {

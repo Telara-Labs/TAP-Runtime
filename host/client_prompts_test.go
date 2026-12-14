@@ -42,8 +42,8 @@ func TestOnlyACodexConfigThatDeclinesPromptsGivesAHint(t *testing.T) {
 		t.Fatalf("no config gave a hint: %s", got)
 	}
 	writeHomeFile(t, home, ".codex/config.toml", "approval_policy = \"never\"\n")
-	if got := clientDeclinesPrompts("codex-mcp-client", home); !strings.Contains(got, `approval_policy = "never"`) || !strings.Contains(got, "tap install --client codex") {
-		t.Fatalf("hint does not name the setting and its fix: %s", got)
+	if got := clientDeclinesPrompts("codex-mcp-client", home); !strings.Contains(got, `approval_policy = "never"`) || !strings.Contains(got, "effective session policy") || !strings.Contains(got, "may differ") {
+		t.Fatalf("hint does not distinguish the saved setting and effective policy: %s", got)
 	}
 	if got := clientDeclinesPrompts("claude-code", home); got != "" {
 		t.Fatalf("another client was given Codex's hint: %s", got)
@@ -60,11 +60,10 @@ func TestOnlyACodexConfigThatDeclinesPromptsGivesAHint(t *testing.T) {
 	}
 }
 
-// Codex advertises elicitation, and under approval_policy = "never" it
-// declines every prompt without showing it. The refusal names that setting,
-// so the agent can tell the person what to change.
+// Refusals name a saved Codex policy that declines approval prompts.
 func TestARefusalUnderCodexNeverNamesTheSetting(t *testing.T) {
 	dir := inDir(t)
+	interpreterStore(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("CODEX_HOME", "")

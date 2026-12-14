@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"regexp"
 	"strings"
 	"sync/atomic"
@@ -8,9 +9,7 @@ import (
 	"time"
 )
 
-// Codex stopped waiting for tap_run at ~30 s. A run past the deadline is
-// handed back with a handle, keeps running, and tap_result returns its
-// output.
+// A run past the deadline returns a handle for fetching its output.
 func TestASlowRunIsHandedOffAndItsResultFetched(t *testing.T) {
 	c := startServer(t, true, accept)
 	identity := c.stagePackage(writePackage(t, `apiVersion: primitives.telara.dev/v3
@@ -51,11 +50,159 @@ func TestAPromptAfterHandoffIsBounded(t *testing.T) {
 	old := handoffPromptWait
 	handoffPromptWait = 10 * time.Millisecond
 	t.Cleanup(func() { handoffPromptWait = old })
-	var handed atomic.Bool
-	handed.Store(true)
+	var handed atomic.Pointer[time.Time]
+	handoffTime := time.Now()
+	handed.Store(&handoffTime)
 	never := make(chan struct{})
+	t.Cleanup(func() { close(never) })
 	a := boundedAfterHandoff(func(Ask) Grant { <-never; return Grant{OK: true} }, &handed)
-	if g := a(Ask{}); g.OK {
-		t.Fatal("an unanswered prompt after handoff was a yes")
+	if g := a(Ask{}); g.OK || !strings.Contains(g.Reason, "timed out") {
+		t.Fatalf("unanswered prompt result = %+v", g)
+	}
+}
+
+func TestPromptOpenedLongAfterHandoffHasItsOwnWindow(t *testing.T) {
+	var handed atomic.Pointer[time.Time]
+	at := time.Now().Add(-2 * handoffPromptWait)
+	handed.Store(&at)
+	approve := boundedAfterHandoff(func(Ask) Grant { return Grant{OK: true, Limit: 1} }, &handed)
+	if g := approve(Ask{}); !g.OK {
+		t.Fatalf("new approval was refused: %+v", g)
+	}
+	choose := boundedChooseAfterHandoff(func(Pick) (string, bool) { return "chosen", true }, &handed)
+	if value, ok := choose(Pick{}); !ok || value != "chosen" {
+		t.Fatalf("new choice = %q, %v", value, ok)
+	}
+}
+
+func TestPromptAlreadyOpenWhenHandoffOccursIsBounded(t *testing.T) {
+	old := handoffPromptWait
+	handoffPromptWait = 10 * time.Millisecond
+	t.Cleanup(func() { handoffPromptWait = old })
+	var handed atomic.Pointer[time.Time]
+	started, release := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	a := boundedAfterHandoff(func(Ask) Grant {
+		close(started)
+		<-release
+		return Grant{OK: true}
+	}, &handed)
+	result := make(chan Grant, 1)
+	go func() { result <- a(Ask{}) }()
+	<-started
+	handoffTime := time.Now()
+	handed.Store(&handoffTime)
+	select {
+	case g := <-result:
+		if g.OK || !strings.Contains(g.Reason, "timed out") {
+			t.Fatalf("handoff prompt result = %+v", g)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("open prompt was not bounded after handoff")
+	}
+}
+
+func TestLateApprovalAndChoiceAfterHandoffAreRefused(t *testing.T) {
+	old := handoffPromptWait
+	handoffPromptWait = 10 * time.Millisecond
+	t.Cleanup(func() { handoffPromptWait = old })
+	var handed atomic.Pointer[time.Time]
+	handoffTime := time.Now()
+	handed.Store(&handoffTime)
+	approve := boundedAfterHandoff(func(Ask) Grant {
+		time.Sleep(30 * time.Millisecond)
+		return Grant{OK: true, Limit: 1}
+	}, &handed)
+	if g := approve(Ask{}); g.OK || !strings.Contains(g.Reason, "timed out") {
+		t.Fatalf("late approval = %+v", g)
+	}
+	choose := boundedChooseAfterHandoff(func(Pick) (string, bool) {
+		time.Sleep(30 * time.Millisecond)
+		return "chosen", true
+	}, &handed)
+	if value, ok := choose(Pick{}); ok || value != "" {
+		t.Fatalf("late choice = %q, %v", value, ok)
+	}
+}
+
+func TestHandoffTimeoutCancelsBothPromptTypes(t *testing.T) {
+	old := handoffPromptWait
+	handoffPromptWait = 10 * time.Millisecond
+	t.Cleanup(func() { handoffPromptWait = old })
+	var handed atomic.Pointer[time.Time]
+	at := time.Now()
+	handed.Store(&at)
+	approvalCancelled := make(chan struct{})
+	approve := boundedAfterHandoff(func(a Ask) Grant {
+		<-a.ctx.Done()
+		close(approvalCancelled)
+		return Grant{}
+	}, &handed)
+	if g := approve(Ask{}); g.OK {
+		t.Fatal("expired approval succeeded")
+	}
+	select {
+	case <-approvalCancelled:
+	case <-time.After(time.Second):
+		t.Fatal("approval context was not cancelled")
+	}
+	choiceCancelled := make(chan struct{})
+	choose := boundedChooseAfterHandoff(func(p Pick) (string, bool) {
+		<-p.ctx.Done()
+		close(choiceCancelled)
+		return "", false
+	}, &handed)
+	if _, ok := choose(Pick{}); ok {
+		t.Fatal("expired choice succeeded")
+	}
+	select {
+	case <-choiceCancelled:
+	case <-time.After(time.Second):
+		t.Fatal("choice context was not cancelled")
+	}
+}
+
+func TestPromptParentCancellationRefusesWithoutWaitingForClient(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var handed atomic.Pointer[time.Time]
+	started, release := make(chan struct{}), make(chan struct{})
+	defer close(release)
+	approve := boundedAfterHandoff(func(Ask) Grant {
+		close(started)
+		<-release
+		return Grant{OK: true}
+	}, &handed)
+	result := make(chan Grant, 1)
+	go func() { result <- approve(Ask{ctx: ctx}) }()
+	<-started
+	cancel()
+	select {
+	case g := <-result:
+		if g.OK || !strings.Contains(g.Reason, "cancelled") {
+			t.Fatalf("cancelled approval = %+v", g)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("cancelled parent did not end approval")
+	}
+}
+
+func TestCancelledParentCannotRaceWithApproval(t *testing.T) {
+	for i := 0; i < 100; i++ {
+		ctx, cancel := context.WithCancel(context.Background())
+		var handed atomic.Pointer[time.Time]
+		started := make(chan struct{})
+		approve := boundedAfterHandoff(func(a Ask) Grant {
+			close(started)
+			<-a.ctx.Done()
+			return Grant{OK: true, Limit: 1}
+		}, &handed)
+		result := make(chan Grant, 1)
+		go func() { result <- approve(Ask{ctx: ctx}) }()
+		<-started
+		cancel()
+		if g := <-result; g.OK {
+			t.Fatalf("cancelled approval succeeded on iteration %d", i)
+		}
 	}
 }

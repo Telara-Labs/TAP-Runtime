@@ -250,6 +250,7 @@ type ChildRun struct {
 	Exit, Calls, FailedCalls, Refused, Unknown int
 	Elapsed                                    time.Duration
 	Children                                   []ChildRun
+	ApprovalFailures                           []string
 }
 
 // childInfo carries what running a child learned back to the place that
@@ -263,10 +264,20 @@ type childInfo struct {
 // A child's output is stored in its own finish record, so a parent that
 // crashed before it heard the answer can read it.
 type storedResult struct {
-	Exit    int    `json:"exit"`
-	Stdout  string `json:"stdout"`
-	Stderr  string `json:"stderr"`
-	Unknown int    `json:"unknown,omitempty"`
+	Exit             int      `json:"exit"`
+	Stdout           string   `json:"stdout"`
+	Stderr           string   `json:"stderr"`
+	Unknown          int      `json:"unknown,omitempty"`
+	ApprovalFailures []string `json:"approval_failures,omitempty"`
+	ApprovalEvidence bool     `json:"approval_evidence,omitempty"`
+}
+
+func (r storedResult) recoveredApprovalFailures() []string {
+	failures := append([]string(nil), r.ApprovalFailures...)
+	if !r.ApprovalEvidence {
+		failures = append(failures, "the older child record does not retain approval evidence")
+	}
+	return failures
 }
 
 // clipTail keeps the last n bytes of s.

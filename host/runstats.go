@@ -90,6 +90,17 @@ func childrenText(children []ChildRun, indent string) string {
 			text += ", run " + c.RunID
 		}
 		text += "]" + childrenText(c.Children, indent+"  ")
+		for _, failure := range c.ApprovalFailures {
+			text += "\n[" + indent + "approval: " + failure + "]"
+		}
 	}
 	return text
+}
+
+func allApprovalFailures(own []string, children []ChildRun) []string {
+	failures := append([]string(nil), own...)
+	for _, child := range children {
+		failures = append(failures, allApprovalFailures(child.ApprovalFailures, child.Children)...)
+	}
+	return failures
 }

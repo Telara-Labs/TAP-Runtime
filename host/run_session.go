@@ -89,10 +89,30 @@ func (s *runSession) answer(rq request) (rp reply, replayed bool, err error) {
 		if err := json.Unmarshal(recorded, &old); err != nil {
 			return reply{}, false, fmt.Errorf("the record of %s cannot be read: %w", id, err)
 		}
+		if rq.Method == "run" && d.runsRoot != "" {
+			if childID := d.run.Child(id); childID != "" {
+				stored, _, finished, readErr := journal.FinishedReply(d.runsRoot, childID)
+				if readErr != nil || !finished || len(stored) == 0 {
+					return reply{}, false, fmt.Errorf("cannot recover the completed child %s and its approval evidence", childID)
+				}
+				var child storedResult
+				if err := json.Unmarshal(stored, &child); err != nil {
+					return reply{}, false, fmt.Errorf("cannot read the completed child %s: %w", childID, err)
+				}
+				for _, node := range d.tree.uses {
+					if node.Alias == rq.Alias {
+						rq.info.run = &ChildRun{Alias: node.Alias, Ref: node.Ref, Digest: node.Digest, RunID: childID, Exit: child.Exit, Unknown: child.Unknown, ApprovalFailures: child.recoveredApprovalFailures()}
+					}
+				}
+				if rq.info.run == nil {
+					return reply{}, false, fmt.Errorf("cannot identify completed child %q", rq.Alias)
+				}
+			}
+		}
 		s.resultMu.Lock()
 		s.result.Replayed++
 		s.resultMu.Unlock()
-		return old, true, nil
+		return old, true, s.afterRequest(rq)
 	case journal.Interrupted:
 		// Nothing was recorded after it began. A read is asked again. A change
 		// may or may not have happened, so repeating it could act twice.
@@ -221,6 +241,7 @@ func (s *runSession) serve() (*Result, string, error) {
 						s.result.Refused++
 						if rp.Gated {
 							s.result.Gated++
+							s.result.ApprovalFailures = append(s.result.ApprovalFailures, rp.Refused)
 						}
 					} else if !replayed && rq.Method != "tools" && rq.Method != "canwrite" {
 						s.result.Ran++
@@ -302,7 +323,7 @@ func (s *runSession) serve() (*Result, string, error) {
 		var finishErr error
 		if d.tree.parentRun != "" {
 			// A child run keeps its output if its parent stops before hearing it.
-			b, _ := json.Marshal(storedResult{Exit: s.result.Exit, Stdout: s.result.Stdout, Stderr: s.result.Stderr, Unknown: s.result.Unknown})
+			b, _ := json.Marshal(storedResult{Exit: s.result.Exit, Stdout: s.result.Stdout, Stderr: s.result.Stderr, Unknown: s.result.Unknown, ApprovalFailures: allApprovalFailures(s.result.ApprovalFailures, s.result.Children), ApprovalEvidence: true})
 			finishErr = d.run.FinishWith(outcome, b, time.Now().UTC())
 		} else {
 			finishErr = d.run.Finish(outcome, time.Now().UTC())

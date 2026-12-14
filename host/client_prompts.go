@@ -13,9 +13,9 @@ import (
 // without showing it to anyone. The runner cannot tell that answer from a
 // person's no, so the refusal alone ("write tool needs approval") leaves the
 // agent and the person with nothing to change. clientDeclinesPrompts reads
-// the client's own configuration for a setting that makes it decline every
-// prompt, and names that setting and its fix. "" means no such setting was
-// found, which is not proof that a person saw the prompt.
+// the client's saved configuration for a setting that may decline prompts.
+// The effective session policy can differ from that configuration. "" means
+// no such setting was found, not that a person saw the prompt.
 func clientDeclinesPrompts(clientName, home string) string {
 	if clientFor(clientName) != "codex" {
 		return ""
@@ -28,9 +28,9 @@ func clientDeclinesPrompts(clientName, home string) string {
 	where, state, value := codexPromptPolicy(string(b))
 	switch state {
 	case promptsDeclined:
-		return fmt.Sprintf("Codex declines every approval prompt without showing it, because %s sets approval_policy = %s in %s. Run `tap install --client codex` (it keeps everything else as it is and lets Codex show these prompts) or set approval_policy = \"on-request\", start a new Codex thread, and run this again; a yes given in the chat does not reach the runner", where, value, file)
+		return fmt.Sprintf("%s sets approval_policy = %s in %s; if this is the effective session policy, Codex declines MCP approval prompts without showing them. The effective policy may differ; check the session policy before retrying. A yes given in chat does not answer the MCP form", where, value, file)
 	case promptsUnknown:
-		return fmt.Sprintf("%s sets approval_policy = %s in %s, which does not say whether MCP elicitations are shown; if they are not, Codex declines every approval prompt without showing it. Run `tap install --client codex` to allow them, start a new Codex thread, and run this again", where, value, file)
+		return fmt.Sprintf("%s sets approval_policy = %s in %s, which does not establish whether MCP elicitations are shown. The effective session policy may differ; check it before retrying", where, value, file)
 	}
 	return ""
 }

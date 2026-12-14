@@ -11,6 +11,7 @@ type allowance struct {
 	left     int
 	done     int
 	declined bool
+	reason   string
 }
 
 // approvalBudget owns the per-run consent ledger. It serializes questions and
@@ -91,7 +92,8 @@ func (g *approvalBudget) run(op func(approve bool) reply, kind, example, effect 
 		switch {
 		case !grant.OK:
 			a.declined = true
-			g.audit("declined", kind, effect, map[string]any{"after": a.done})
+			a.reason = grant.Reason
+			g.audit("not_approved", kind, effect, map[string]any{"after": a.done})
 		case grant.Limit == Unlimited:
 			a.left = Unlimited
 			g.audit("approved", kind, effect, map[string]any{"limit": "none", "after": a.done})
@@ -110,8 +112,12 @@ func (g *approvalBudget) run(op func(approve bool) reply, kind, example, effect 
 		}
 		a.done++
 	}
+	reason := a.reason
 	g.mu.Unlock()
 	if !ok {
+		if reason != "" {
+			rp.Refused += ": " + reason
+		}
 		return rp
 	}
 	return op(true)

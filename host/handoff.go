@@ -9,11 +9,8 @@ import (
 	"time"
 )
 
-// A client waits only so long for one tool call: Codex's code cell stopped
-// waiting for tap_run at about 30 seconds and the model answered by hand
-// while the primitive was still running. A run that has not finished by
-// handoffAfter keeps running here, and tap_run answers with a handle that
-// tap_result waits on, again for at most handoffAfter at a time.
+// A run that exceeds handoffAfter keeps running and returns a handle that
+// tap_result waits on for at most handoffAfter at a time.
 var handoffAfter = 20 * time.Second
 
 // handoffPromptWait bounds a question a run asks after its tap_run call has
@@ -60,12 +57,9 @@ func (h *heldRuns) forget(key string) {
 // runWithHandoff runs o and answers the tap_run call inline when the run
 // ends within handoffAfter, or with a handle when it does not.
 func (s *server) runWithHandoff(id *json.RawMessage, ctx context.Context, o Options, canElicit bool) {
-	var handed atomic.Bool
-	// Time the person spends answering one of the run's questions is not
-	// the run being slow. Found in Goose: the run was handed off while the
-	// person was still answering its write question, the tool call returned
-	// a handle, and the model ended its turn without the result. Codex's
-	// tool call itself stops at about 30 s, so there the deadline stays.
+	var handed atomic.Pointer[time.Time]
+	// Prompt time is excluded from the handoff deadline except for Codex,
+	// whose tool call has its own time limit.
 	var clock *promptClock
 	if o.Client != "codex" {
 		clock = &promptClock{start: time.Now()}
@@ -101,7 +95,8 @@ func (s *server) runWithHandoff(id *json.RawMessage, ctx context.Context, o Opti
 			wait = handoffPoll
 		}
 	}
-	handed.Store(true)
+	handoffTime := time.Now()
+	handed.Store(&handoffTime)
 	key := s.held.add(r)
 	s.reply(id, map[string]any{"content": []any{map[string]any{"type": "text", "text": handoffText(key)}}})
 }
@@ -198,44 +193,113 @@ func (c *promptClock) toolAsker(inner ToolAsker) ToolAsker {
 	}
 }
 
-func boundedAfterHandoff(inner Approver, handed *atomic.Bool) Approver {
+func boundedAfterHandoff(inner Approver, handed *atomic.Pointer[time.Time]) Approver {
 	if inner == nil {
 		return nil
 	}
 	return func(a Ask) Grant {
-		if !handed.Load() {
-			return inner(a)
+		started := time.Now()
+		parent := a.ctx
+		if parent == nil {
+			parent = context.Background()
 		}
+		ctx, cancel := context.WithCancel(parent)
+		defer cancel()
+		a.ctx = ctx
 		ch := make(chan Grant, 1)
 		go func() { ch <- inner(a) }()
-		select {
-		case g := <-ch:
-			return g
-		case <-time.After(handoffPromptWait):
-			return Grant{}
+		ticker := time.NewTicker(handoffPoll)
+		defer ticker.Stop()
+		var timer *time.Timer
+		var timeout <-chan time.Time
+		var deadline time.Time
+		defer func() {
+			if timer != nil {
+				timer.Stop()
+			}
+		}()
+		for {
+			if at := handed.Load(); at != nil && timer == nil {
+				deadline = promptDeadline(*at, started)
+				timer = time.NewTimer(time.Until(deadline))
+				timeout = timer.C
+			}
+			select {
+			case g := <-ch:
+				if ctx.Err() != nil {
+					return Grant{Reason: "the approval request was cancelled"}
+				}
+				if at := handed.Load(); at != nil && !time.Now().Before(promptDeadline(*at, started)) {
+					return Grant{Reason: "the approval request timed out after the run was handed off"}
+				}
+				return g
+			case <-timeout:
+				return Grant{Reason: "the approval request timed out after the run was handed off"}
+			case <-ctx.Done():
+				return Grant{Reason: "the approval request was cancelled"}
+			case <-ticker.C:
+			}
 		}
 	}
 }
 
-func boundedChooseAfterHandoff(inner Chooser, handed *atomic.Bool) Chooser {
+func boundedChooseAfterHandoff(inner Chooser, handed *atomic.Pointer[time.Time]) Chooser {
 	if inner == nil {
 		return nil
 	}
 	return func(p Pick) (string, bool) {
-		if !handed.Load() {
-			return inner(p)
+		started := time.Now()
+		parent := p.ctx
+		if parent == nil {
+			parent = context.Background()
 		}
+		ctx, cancel := context.WithCancel(parent)
+		defer cancel()
+		p.ctx = ctx
 		type answer struct {
 			s  string
 			ok bool
 		}
 		ch := make(chan answer, 1)
 		go func() { s, ok := inner(p); ch <- answer{s, ok} }()
-		select {
-		case a := <-ch:
-			return a.s, a.ok
-		case <-time.After(handoffPromptWait):
-			return "", false
+		ticker := time.NewTicker(handoffPoll)
+		defer ticker.Stop()
+		var timer *time.Timer
+		var timeout <-chan time.Time
+		var deadline time.Time
+		defer func() {
+			if timer != nil {
+				timer.Stop()
+			}
+		}()
+		for {
+			if at := handed.Load(); at != nil && timer == nil {
+				deadline = promptDeadline(*at, started)
+				timer = time.NewTimer(time.Until(deadline))
+				timeout = timer.C
+			}
+			select {
+			case a := <-ch:
+				if ctx.Err() != nil {
+					return "", false
+				}
+				if at := handed.Load(); at != nil && !time.Now().Before(promptDeadline(*at, started)) {
+					return "", false
+				}
+				return a.s, a.ok
+			case <-timeout:
+				return "", false
+			case <-ctx.Done():
+				return "", false
+			case <-ticker.C:
+			}
 		}
 	}
+}
+
+func promptDeadline(handed, started time.Time) time.Time {
+	if started.After(handed) {
+		handed = started
+	}
+	return handed.Add(handoffPromptWait)
 }

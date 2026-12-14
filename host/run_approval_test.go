@@ -38,7 +38,58 @@ func TestApprovalBudgetSpendsByKindAndReportsCompletedCount(t *testing.T) {
 	if len(asks) != 2 || asks[0].Done != 0 || asks[1].Done != 1 || asks[0].Primitive != "example" {
 		t.Fatalf("approval requests = %+v", asks)
 	}
-	if got := journal.String(); strings.Count(got, `"outcome":"approved"`) != 1 || strings.Count(got, `"outcome":"declined"`) != 1 {
+	if got := journal.String(); strings.Count(got, `"outcome":"approved"`) != 1 || strings.Count(got, `"outcome":"not_approved"`) != 1 {
 		t.Fatalf("approval journal did not record both decisions: %s", got)
+	}
+}
+
+func TestApprovalFailureRemainsGatedAndExplainsWhy(t *testing.T) {
+	var journal bytes.Buffer
+	budget := newApprovalBudget(Options{Approve: func(Ask) Grant {
+		return Grant{Reason: "the client returned an error to the approval request (code -32600)"}
+	}}, nil, newRootTree(10, "example", "digest"), &journal)
+	runs := 0
+	r := budget.run(func(approved bool) reply {
+		if approved {
+			runs++
+		}
+		return reply{Refused: "write command needs approval", Gated: true}
+	}, "run command", "run command", "write", true)
+	if runs != 0 || !r.Gated || !strings.Contains(r.Refused, "code -32600") {
+		t.Fatalf("approval failure lost or command ran: runs=%d reply=%+v", runs, r)
+	}
+	repeated := budget.run(func(bool) reply { return reply{Refused: "write command needs approval", Gated: true} }, "run command", "run command", "write", true)
+	if !strings.Contains(repeated.Refused, "code -32600") {
+		t.Fatalf("repeated refusal lost its reason: %+v", repeated)
+	}
+}
+
+func TestConcurrentRefusalsAskOnceAndPreserveReason(t *testing.T) {
+	var journal bytes.Buffer
+	asks := 0
+	budget := newApprovalBudget(Options{Approve: func(Ask) Grant {
+		asks++
+		return Grant{Reason: "client cancelled"}
+	}}, nil, newRootTree(100, "example", "digest"), &journal)
+	const count = 16
+	results := make(chan reply, count)
+	for i := 0; i < count; i++ {
+		go func() {
+			results <- budget.run(func(approved bool) reply {
+				if approved {
+					return reply{Result: "unexpected write"}
+				}
+				return reply{Refused: "write needs approval", Gated: true}
+			}, "same operation", "same operation", "write", true)
+		}()
+	}
+	for i := 0; i < count; i++ {
+		r := <-results
+		if !r.Gated || !strings.Contains(r.Refused, "client cancelled") {
+			t.Fatalf("refusal = %+v", r)
+		}
+	}
+	if asks != 1 {
+		t.Fatalf("approval prompts = %d, want 1", asks)
 	}
 }

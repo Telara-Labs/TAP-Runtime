@@ -327,7 +327,7 @@ runner's question, so the runner treats it as one that cannot ask.
 | Agent | Form prompts | Where they are declined | Evidence |
 |---|---|---|---|
 | Claude Code 2.1.333 | yes (form, url) | `--permission-prompts none`; an `Elicitation` hook may answer | measured |
-| Codex 0.161 (CLI, desktop app) | yes (form, url) | `approval_policy = "never"`, or granular without `mcp_elicitations = true` (tap install fixes this); `codex exec` cancels | measured; source |
+| Codex 0.161 (CLI, desktop app) | yes (form, url) | Effective `approval_policy = "never"`, or granular without `mcp_elicitations = true`; `codex exec` cancels | measured; source |
 | Copilot CLI 1.0.94 | yes (form, url) | `copilot -p` | measured |
 | Cursor 3.32 and cursor-agent 2026.10.22 | yes (form) | | measured |
 | OpenCode 2.4.1 | yes (form, url) | | measured; OpenCode 1.x has none |
@@ -506,14 +506,24 @@ go run ./release verify --dir <downloaded release> --pub <trusted key file>
   typed into the chat does not reach the runner. `tap install` changes that
   one policy to
   `{ granular = { sandbox_approval = false, rules = false, skill_approval = false, request_permissions = false, mcp_elicitations = true } }`
-  (for a granular policy, only `mcp_elicitations` is set to `true`), which
-  rejects everything else exactly as before and shows the runner's prompts.
+  (for a granular policy, only `mcp_elicitations` is set to `true`). This
+  changes the saved setting; a session or administrator policy can override
+  it, so it does not guarantee the runner's prompts will appear.
   The replaced line is kept in a comment above it and in
   `config.toml.tap-backup`; `tap install --client codex --remove` puts it
   back. If a `requirements.toml` does not allow the granular policy, install
   refuses and says so. Start a new Codex thread after the change: a thread
-  keeps the policy it started with. A refusal under a declining policy names
-  the setting and the file.
+  keeps the policy it started with. A refusal can name a declining policy in
+  the saved configuration, but the effective session policy may override it.
+  TAP reports client errors, cancellations, invalid responses, and approvals
+  that were not granted separately. A declined response does not establish
+  whether a person saw the form. Refused writes never run. Approval failures
+  remain visible when a child run is recovered or replayed; older child records
+  that lack this evidence say so. When an outstanding form expires, TAP sends
+  a cancellation notification and ignores a late response; the client controls
+  whether the form disappears. A missing or unreadable child record cannot
+  establish whether a write ran, so TAP refuses to repeat it. A truncated or
+  malformed journal is preserved and refused for inspection.
 - In the tested Codex `read-only` sandbox, an MCP-started runner could download
   interpreters while a shell-started runner could not. Network access depends
   on the session's sandbox configuration. If downloading is unavailable, run

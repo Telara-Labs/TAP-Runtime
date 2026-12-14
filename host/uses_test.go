@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -993,5 +994,199 @@ func TestAChildGetsOnlyWhatWasKeptForItsOwnDigest(t *testing.T) {
 	}
 	if hits.Load() != 1 || asked.Load() != 1 {
 		t.Fatalf("what was kept for the child's digest was not used: %d fetches, %d questions", hits.Load(), asked.Load())
+	}
+}
+
+func TestResumedChildRetainsApprovalFailureWhenGuestHidesIt(t *testing.T) {
+	inDir(t)
+	bridge := gmailBridge()
+	kid := pkgSpec{name: "kid", rest: "tools:\n" + usesDraft}.write(t)
+	boss := pkgSpec{name: "boss", rest: "uses:\n" + use(t, "kid", kid, "write")}.write(t)
+	runs := t.TempDir()
+	in := script(t, map[string]any{"steps": steps(runStep("kid", map[string]any{
+		"print": `{"handled":true}`,
+		"steps": steps(map[string]any{"method": "call", "alias": "draft", "arguments": map[string]any{}}),
+	}))})
+	u := useRun{pkg: boss, runs: runs, catalog: catalogOf(t, kid), bridge: bridge, approve: func(Ask) Grant { return Grant{Reason: "client cancelled"} }, args: []string{in}}
+	o := u.options(t)
+	o.stopAfterChild = true
+	if _, err := Run(context.Background(), o); !errors.Is(err, errInterrupted) {
+		t.Fatalf("run was not interrupted: %v", err)
+	}
+	o = u.options(t)
+	o.Resume = rootRun(t, runs)
+	res, err := Run(context.Background(), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bridge.made("create_draft") != 0 {
+		t.Fatal("refused child write ran")
+	}
+	if !strings.Contains(childrenText(res.Children, "  "), "client cancelled") {
+		t.Fatalf("resumed child lost refusal: %+v", res.Children)
+	}
+	assertNestedApprovalToolError(t, res)
+}
+
+func TestReplayedChildRetainsApprovalFailureWhenGuestHidesIt(t *testing.T) {
+	inDir(t)
+	bridge := gmailBridge()
+	kid := pkgSpec{name: "kid", rest: "tools:\n" + usesDraft}.write(t)
+	boss := pkgSpec{name: "boss", rest: "uses:\n" + use(t, "kid", kid, "write")}.write(t)
+	runs := t.TempDir()
+	in := script(t, map[string]any{"seq": true, "steps": steps(runStep("kid", map[string]any{
+		"print": `{"handled":true}`,
+		"steps": steps(map[string]any{"method": "call", "alias": "draft", "arguments": map[string]any{}}),
+	}))})
+	u := useRun{pkg: boss, runs: runs, catalog: catalogOf(t, kid), bridge: bridge, approve: func(Ask) Grant { return Grant{Reason: "client cancelled"} }, args: []string{in}}
+	o := u.options(t)
+	o.stopAfter = 1
+	if _, err := Run(context.Background(), o); !errors.Is(err, errInterrupted) {
+		t.Fatalf("run was not interrupted: %v", err)
+	}
+	o = u.options(t)
+	o.Resume = rootRun(t, runs)
+	res, err := Run(context.Background(), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bridge.made("create_draft") != 0 {
+		t.Fatal("refused child write ran")
+	}
+	if !strings.Contains(childrenText(res.Children, "  "), "client cancelled") {
+		t.Fatalf("replayed child lost refusal: %+v", res.Children)
+	}
+	assertNestedApprovalToolError(t, res)
+}
+
+func assertNestedApprovalToolError(t *testing.T, res *Result) {
+	t.Helper()
+	var out bytes.Buffer
+	s := &server{out: &out}
+	id := json.RawMessage(`1`)
+	s.replyRun(&id, res, nil, true)
+	var response struct {
+		Result struct {
+			IsError bool `json:"isError"`
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if !response.Result.IsError || len(response.Result.Content) != 1 || !strings.Contains(response.Result.Content[0].Text, "client cancelled") {
+		t.Fatalf("recovered nested refusal did not fail the tool result: %s", out.String())
+	}
+}
+
+func TestUnreadableFinishedChildIsNotRunAgain(t *testing.T) {
+	inDir(t)
+	bridge := gmailBridge()
+	kid := pkgSpec{name: "kid", rest: "tools:\n" + usesDraft}.write(t)
+	boss := pkgSpec{name: "boss", rest: "uses:\n" + use(t, "kid", kid, "write")}.write(t)
+	runs := t.TempDir()
+	in := script(t, map[string]any{"steps": steps(runStep("kid", map[string]any{
+		"steps": steps(map[string]any{"method": "call", "alias": "draft", "arguments": map[string]any{}}),
+	}))})
+	u := useRun{pkg: boss, runs: runs, catalog: catalogOf(t, kid), bridge: bridge, approve: approveAll(t), args: []string{in}}
+	o := u.options(t)
+	o.stopAfterChild = true
+	if _, err := Run(context.Background(), o); !errors.Is(err, errInterrupted) {
+		t.Fatalf("run was not interrupted: %v", err)
+	}
+	root := rootRun(t, runs)
+	childID := ""
+	for _, line := range journalLines(t, runs, root) {
+		if value, ok := line["child_run_id"].(string); ok && value != "" {
+			childID = value
+		}
+	}
+	if childID == "" {
+		t.Fatal("child record not found")
+	}
+	path := filepath.Join(runs, childID, "index.jsonl")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	changed := false
+	for i, line := range lines {
+		var record map[string]any
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
+			t.Fatal(err)
+		}
+		if record["phase"] == "finish" {
+			record["reply"] = "invalid"
+			delete(record, "blob")
+			b, err := json.Marshal(record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lines[i] = string(b)
+			changed = true
+		}
+	}
+	if !changed {
+		t.Fatal("child finish record not found")
+	}
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	o = u.options(t)
+	o.Resume = root
+	res, err := Run(context.Background(), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bridge.made("create_draft") != 1 {
+		t.Fatalf("child write count = %d", bridge.made("create_draft"))
+	}
+	if got := str(repliesOf(t, res)[0]["refused"]); !strings.Contains(got, "cannot read completed child") {
+		t.Fatalf("missing refusal: %q", got)
+	}
+}
+
+func TestMissingChildRecordReportsUnknownInsteadOfRepeating(t *testing.T) {
+	inDir(t)
+	bridge := gmailBridge()
+	kid := pkgSpec{name: "kid", rest: "tools:\n" + usesDraft}.write(t)
+	boss := pkgSpec{name: "boss", rest: "uses:\n" + use(t, "kid", kid, "write")}.write(t)
+	runs := t.TempDir()
+	in := script(t, map[string]any{"steps": steps(runStep("kid", map[string]any{
+		"steps": steps(map[string]any{"method": "call", "alias": "draft", "arguments": map[string]any{}}),
+	}))})
+	u := useRun{pkg: boss, runs: runs, catalog: catalogOf(t, kid), bridge: bridge, approve: approveAll(t), args: []string{in}}
+	o := u.options(t)
+	o.stopAfterChild = true
+	if _, err := Run(context.Background(), o); !errors.Is(err, errInterrupted) {
+		t.Fatalf("run was not interrupted: %v", err)
+	}
+	root := rootRun(t, runs)
+	childID := ""
+	for _, line := range journalLines(t, runs, root) {
+		if value, ok := line["child_run_id"].(string); ok && value != "" {
+			childID = value
+		}
+	}
+	if childID == "" {
+		t.Fatal("child record not found")
+	}
+	if err := os.RemoveAll(filepath.Join(runs, childID)); err != nil {
+		t.Fatal(err)
+	}
+	o = u.options(t)
+	o.Resume = root
+	res, err := Run(context.Background(), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bridge.made("create_draft") != 1 {
+		t.Fatalf("child write count = %d", bridge.made("create_draft"))
+	}
+	if res.Unknown != 1 || repliesOf(t, res)[0]["unknown"] != true {
+		t.Fatalf("missing child outcome not reported: %+v", res)
 	}
 }

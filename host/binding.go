@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,6 +29,7 @@ type Pick struct {
 	Capability string
 	Client     string
 	Servers    []string // every server whose tool fits equally well
+	ctx        context.Context
 }
 
 // Chooser asks the person which server fills a capability. ok is false when

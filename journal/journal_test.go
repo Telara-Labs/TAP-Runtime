@@ -97,21 +97,16 @@ func TestAChangedRequestIsNoticed(t *testing.T) {
 	}
 }
 
-func TestALineCutShortIsIgnored(t *testing.T) {
+func TestALineCutShortRefusesResume(t *testing.T) {
 	root := t.TempDir()
 	j, _ := Create(root, header("run-000004"))
 	must(t, j.Begin("r1", "call", "d1", "write", time.Now()))
 	j.Close()
 	f, _ := os.OpenFile(filepath.Join(root, "run-000004", "index.jsonl"), os.O_APPEND|os.O_WRONLY, 0o600)
-	f.WriteString(`{"phase":"end","id":"r1","outcome":"ran","reply":"tr`) // power lost mid-write
+	f.WriteString(`{"phase":"end","id":"r1","outcome":"ran","reply":"tr`)
 	f.Close()
-	j, err := Open(root, "run-000004")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer j.Close()
-	if state, _, _ := j.Lookup("r1", "d1"); state != Interrupted {
-		t.Fatalf("a half-written answer was taken as an answer: state %v", state)
+	if _, err := Open(root, "run-000004"); err == nil {
+		t.Fatal("a half-written journal was accepted for resume")
 	}
 }
 
@@ -269,5 +264,33 @@ func TestFinishingRemovesTheReadings(t *testing.T) {
 			t.Fatal("a reading after the finish recreated the record")
 		}
 		must(t, j.Close())
+	}
+}
+
+func TestFinishedReplyRejectsMalformedRecords(t *testing.T) {
+	root := t.TempDir()
+	j, err := Create(root, header("run-corrupt-child"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := j.FinishWith("completed", []byte(`{"stdout":"done"}`), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "run-corrupt-child", "index.jsonl")
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString("not json\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := FinishedReply(root, "run-corrupt-child"); err == nil {
+		t.Fatal("malformed child journal was accepted")
 	}
 }

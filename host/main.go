@@ -35,8 +35,7 @@ import (
 	"github.com/Telara-Labs/TAP-Runtime/internal/component"
 )
 
-// The manifest types live in package manifest. These names are how this
-// package has always referred to them.
+// These aliases expose manifest types to the host package.
 type (
 	manifest  = mf.Manifest
 	toolDecl  = mf.Tool
@@ -110,14 +109,16 @@ type Ask struct {
 	Kind      string // what kind of change: one tool, one command, one directory, one origin
 	Example   string // the exact change that is waiting
 	Done      int    // how many of this kind this run has already made
+	ctx       context.Context
 }
 
 // Grant is the answer. Limit is how many more changes of this kind may be
 // made before the person is asked again. Unlimited is for a caller who has
 // already agreed to everything, such as --approve on the command line.
 type Grant struct {
-	OK    bool
-	Limit int
+	OK     bool
+	Limit  int
+	Reason string
 }
 
 const Unlimited = -1
@@ -222,8 +223,9 @@ type Result struct {
 	Refused  int
 	// Gated counts the refusals whose only missing condition was a
 	// person's yes.
-	Gated     int
-	Admission *admission
+	Gated            int
+	ApprovalFailures []string
+	Admission        *admission
 	// Calls counts the tool calls this run made (not replayed, not refused),
 	// FailedCalls those that failed, Elapsed the run's wall time and Inputs
 	// how many items it was given (runstats.go). They tell the caller what

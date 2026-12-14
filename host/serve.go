@@ -257,8 +257,26 @@ func (s *server) closeAll() {
 
 // ask sends a request to the client and waits for its answer.
 func (s *server) ask(method string, params any) (rpcMessage, bool) {
+	return s.askContext(context.Background(), method, params)
+}
+
+func (s *server) askContext(caller context.Context, method string, params any) (rpcMessage, bool) {
+	if caller == nil {
+		caller = context.Background()
+	}
+	if caller.Err() != nil {
+		return rpcMessage{}, false
+	}
 	s.mu.Lock()
 	if s.closed {
+		s.mu.Unlock()
+		return rpcMessage{}, false
+	}
+	ctx := s.requestCtx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
 		s.mu.Unlock()
 		return rpcMessage{}, false
 	}
@@ -266,10 +284,6 @@ func (s *server) ask(method string, params any) (rpcMessage, bool) {
 	id := s.next
 	ch := make(chan rpcMessage, 1)
 	s.pending[id] = ch
-	ctx := s.requestCtx
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	s.mu.Unlock()
 	s.write(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params})
 	select {
@@ -279,6 +293,13 @@ func (s *server) ask(method string, params any) (rpcMessage, bool) {
 		s.mu.Lock()
 		delete(s.pending, id)
 		s.mu.Unlock()
+		s.write(map[string]any{"jsonrpc": "2.0", "method": "notifications/cancelled", "params": map[string]any{"requestId": id, "reason": "parent request ended"}})
+		return rpcMessage{}, false
+	case <-caller.Done():
+		s.mu.Lock()
+		delete(s.pending, id)
+		s.mu.Unlock()
+		s.write(map[string]any{"jsonrpc": "2.0", "method": "notifications/cancelled", "params": map[string]any{"requestId": id, "reason": "request expired"}})
 		return rpcMessage{}, false
 	}
 }
@@ -306,7 +327,7 @@ func (s *server) elicit(a Ask) Grant {
 		what = "This changes nothing, but the address and headers of a request can carry data off this machine. You are asked once for this origin in this run."
 		delete(props, "limit")
 	}
-	m, ok := s.ask("elicitation/create", map[string]any{
+	m, ok := s.askContext(a.ctx, "elicitation/create", map[string]any{
 		"message": fmt.Sprintf("The primitive %q wants to: %s.\n\n%s Waiting now:\n\n%s%s\n\nNothing further is done until you answer.",
 			a.Primitive, a.Kind, what, a.Example, so),
 		"requestedSchema": map[string]any{
@@ -315,26 +336,47 @@ func (s *server) elicit(a Ask) Grant {
 			"required":   []string{"approve"},
 		},
 	})
-	if !ok || m.Error != nil {
-		return Grant{}
+	if !ok {
+		return Grant{Reason: "the approval request ended without a client response"}
+	}
+	if m.Error != nil {
+		return Grant{Reason: fmt.Sprintf("the client returned an error to the approval request (code %d)", m.Error.Code)}
 	}
 	var r struct {
 		Action  string `json:"action"`
 		Content struct {
-			Approve bool `json:"approve"`
-			Limit   int  `json:"limit"`
+			Approve *bool `json:"approve"`
+			Limit   *int  `json:"limit"`
 		} `json:"content"`
 	}
-	if json.Unmarshal(m.Result, &r) != nil || r.Action != "accept" || !r.Content.Approve {
-		return Grant{}
+	if json.Unmarshal(m.Result, &r) != nil {
+		return Grant{Reason: "the client returned an invalid approval response"}
+	}
+	switch r.Action {
+	case "decline":
+		return Grant{Reason: "the client declined the approval request; TAP cannot tell whether a person saw the prompt"}
+	case "cancel":
+		return Grant{Reason: "the client cancelled the approval request; TAP cannot tell whether a person saw the prompt"}
+	case "accept":
+		if r.Content.Approve == nil {
+			return Grant{Reason: "the client accepted the form without an approval value"}
+		}
+		if !*r.Content.Approve {
+			return Grant{Reason: "the client returned an unapproved form; TAP cannot tell whether a person saw the prompt"}
+		}
+	default:
+		return Grant{Reason: "the client returned an unsupported approval action"}
 	}
 	if reads {
 		return Grant{OK: true, Limit: Unlimited}
 	}
 	// A person who ticks the box and names no number has agreed to one.
-	limit := r.Content.Limit
-	if limit < 1 {
-		limit = 1
+	limit := 1
+	if r.Content.Limit != nil {
+		if *r.Content.Limit < 1 {
+			return Grant{Reason: "the client returned an invalid approval limit"}
+		}
+		limit = *r.Content.Limit
 	}
 	return Grant{OK: true, Limit: limit}
 }
@@ -367,7 +409,7 @@ func (s *server) trustPackage(name, publisher, version, path, digest, declared s
 // choose asks the person which of several servers should fill a capability.
 // Anything but an explicit pick of one of them is a no.
 func (s *server) choose(p Pick) (string, bool) {
-	m, ok := s.ask("elicitation/create", map[string]any{
+	m, ok := s.askContext(p.ctx, "elicitation/create", map[string]any{
 		"message": fmt.Sprintf("The primitive %q needs a tool for %s, and %d connected servers offer one that fits equally well. The runner does not choose between them. Which should it use? The choice is kept on this machine for %s.\n\nNothing is done until you answer.",
 			p.Primitive, p.Capability, len(p.Servers), p.Client),
 		"requestedSchema": map[string]any{
@@ -662,15 +704,20 @@ func (s *server) replyRun(id *json.RawMessage, res *Result, err error, canElicit
 	if res.Unknown > 0 {
 		text += fmt.Sprintf("\n[%d change(s) have an unknown outcome and need a person to check]", res.Unknown)
 	}
-	if !canElicit && res.Refused > 0 {
-		text += "\n[this client cannot show an approval prompt, so every change was refused]"
+	approvalFailures := allApprovalFailures(res.ApprovalFailures, res.Children)
+	if !canElicit && res.Gated > 0 {
+		text += "\n[this client cannot show an approval prompt; approval-required actions were refused]"
 	}
-	if canElicit && res.Gated > 0 {
+	if canElicit && len(approvalFailures) > 0 {
+		for _, failure := range res.ApprovalFailures {
+			text += "\n[approval: " + failure + "]"
+		}
+		text += "\n[If no approval form appeared, check the client's effective session policy; it may differ from the saved configuration.]"
 		if why := s.promptHint(); why != "" {
 			text += "\n[" + why + "]"
 		}
 	}
-	s.reply(id, map[string]any{"isError": res.Exit != 0 || res.Refused > 0 || res.Unknown > 0, "content": []any{map[string]any{"type": "text", "text": text}}})
+	s.reply(id, map[string]any{"isError": res.Exit != 0 || res.Refused > 0 || res.Unknown > 0 || len(approvalFailures) > 0, "content": []any{map[string]any{"type": "text", "text": text}}})
 }
 
 // startRelay runs a primitive whose tool calls the client makes itself when
