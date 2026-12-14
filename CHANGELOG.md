@@ -8,6 +8,8 @@ see [version review](docs/versioning.md).
 
 ## Unreleased
 
+- Add a bounded mode for complete routine mining that reports an error if it cannot cover the full input and search.
+
 - Approval refusals retain the client response, including through nested run
   recovery and replay. Timed-out forms are cancelled and late answers cannot
   authorize a write. Saved Codex settings are reported separately from the

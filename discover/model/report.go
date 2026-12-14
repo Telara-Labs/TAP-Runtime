@@ -32,6 +32,9 @@ type Options struct {
 	// Patterns also runs the pattern search (fragments, families, skill
 	// comparison): slower, and not needed for the request-level result.
 	Patterns bool
+	// CompletePatternBudget bounds input and search accounting charges, not
+	// process memory. A search that cannot finish within it returns an error.
+	CompletePatternBudget int64
 	// Spans computes unassessed bounded-call proposals from task context and
 	// result provenance. It is opt-in while its review cost is measured.
 	Spans bool

@@ -23,6 +23,19 @@ import (
 // compared when they were produced by the same rules.
 const RulesVersion = "tap-discover/4"
 
+// MineAllPatterns mines distinct sessions without statistical qualification or
+// deduplication. It returns no patterns when the complete search exceeds budget.
+func MineAllPatterns(seqs [][]int, window, support int, budget int64) ([]model.Pattern, error) {
+	return routine.MineBounded(seqs, window, support, budget)
+}
+
+// BoundedReader refuses an incomplete read and limits retained input to the
+// supplied budget before returning it.
+type BoundedReader interface {
+	trace.Reader
+	ReadBounded(since time.Time, budget int64) ([]trace.Session, error)
+}
+
 // DefaultOptions are the rules RulesVersion names.
 func DefaultOptions() model.Options {
 	return model.Options{Window: 8, MinSupport: 3, MaxLen: 5, MaxPatterns: 2000000, PerSkill: 10, Permutations: 20, Alpha: 0.05, Seed: 1, Now: time.Now}
@@ -31,6 +44,9 @@ func DefaultOptions() model.Options {
 // Run reads every client, mines, tests and ranks. It makes no network call
 // and writes nothing.
 func Run(o model.Options) (*model.Report, error) {
+	if o.CompletePatternBudget > 0 && len(o.Readers) != 1 {
+		return nil, fmt.Errorf("complete mining requires one bounded reader")
+	}
 	if o.Now == nil {
 		o.Now = time.Now
 	}
@@ -41,7 +57,13 @@ func Run(o model.Options) (*model.Report, error) {
 		st := model.ClientStats{Client: r.Client()}
 		var ss []trace.Session
 		var err error
-		if sr, ok := r.(trace.StatReader); ok {
+		if o.CompletePatternBudget > 0 {
+			br, ok := r.(BoundedReader)
+			if !ok {
+				return nil, fmt.Errorf("complete mining requires a bounded reader")
+			}
+			ss, err = br.ReadBounded(o.Since, o.CompletePatternBudget/4)
+		} else if sr, ok := r.(trace.StatReader); ok {
 			var rs trace.ReadStats
 			ss, rs, err = sr.ReadWithStats(o.Since)
 			st.UnreadableFiles = rs.UnreadableFiles
@@ -49,7 +71,23 @@ func Run(o model.Options) (*model.Report, error) {
 			ss, err = r.Read(o.Since)
 		}
 		if err != nil {
+			if o.CompletePatternBudget > 0 {
+				return nil, fmt.Errorf("complete mining reader: %w", err)
+			}
 			st.Error = err.Error()
+		}
+		if o.CompletePatternBudget > 0 {
+			if len(ss) > 1024-len(raw) {
+				return nil, routine.ErrIncompleteMining
+			}
+			for _, s := range ss {
+				if len(s.Calls) > 20 {
+					return nil, routine.ErrIncompleteMining
+				}
+				if s.Skipped != 0 {
+					return nil, fmt.Errorf("complete mining refused an incomplete session with skipped records")
+				}
+			}
 		}
 		for _, s := range ss {
 			st.Calls += len(s.Calls)
@@ -58,6 +96,9 @@ func Run(o model.Options) (*model.Report, error) {
 		raw = append(raw, ss...)
 		rep.Clients = append(rep.Clients, st)
 		OptionsLog(o, "%s: %d sessions, %d calls %s", st.Client, len(ss), st.Calls, st.Error)
+	}
+	if o.CompletePatternBudget > 0 {
+		return completePatterns(rep, raw, o)
 	}
 	OptionsLog(o, "read %d sessions", len(raw))
 	// Later passes take sessions in order (grouping picks each group's first
@@ -317,6 +358,178 @@ func Run(o model.Options) (*model.Report, error) {
 	OptionsLog(o, "skill comparison: %d skills with enriched procedures", len(rep.Skills))
 	rep.Families = AssignFamilies(rep.Candidates)
 	return rep, nil
+}
+
+func completePatterns(rep *model.Report, raw []trace.Session, o model.Options) (*model.Report, error) {
+	if !o.Patterns || o.MinSupport < 1 || o.Window < 1 {
+		return nil, fmt.Errorf("complete mining requires patterns, a positive window and support")
+	}
+	if len(raw) > 1024 {
+		return nil, routine.ErrIncompleteMining
+	}
+	for _, c := range rep.Clients {
+		if c.Error != "" || c.UnreadableFiles != 0 || c.SkippedRecords != 0 {
+			return nil, fmt.Errorf("complete mining refused an incomplete reader")
+		}
+	}
+	used := int64(0)
+	seen := map[string]bool{}
+	callIDs := map[string]bool{}
+	for _, s := range raw {
+		if len(s.Calls) > 20 {
+			return nil, routine.ErrIncompleteMining
+		}
+		if s.ID == "" || seen[s.ID] || s.Skipped != 0 || len(s.Approvals) != 0 || len(s.Requests) > 1 || len(s.RequestRoles) > 1 {
+			return nil, fmt.Errorf("complete mining refused an incomplete or duplicate session")
+		}
+		for _, request := range s.Requests {
+			if request != "" {
+				return nil, fmt.Errorf("complete mining refused request text")
+			}
+		}
+		seen[s.ID] = true
+		if !chargeCompleteBudget(&used, o.CompletePatternBudget/4, 8192, len(s.ID), len(s.Client)) {
+			return nil, routine.ErrIncompleteMining
+		}
+		for _, c := range s.Calls {
+			if c.ID == "" || callIDs[c.ID] || !strings.HasPrefix(c.Tool, "mcp:") || c.Tool == "mcp:js" || c.Command != "" || len(c.OutIDs)+len(c.OutCtx)+len(c.OutPaths)+len(c.OutTokens)+len(c.OutCollections)+len(c.FullArgs) != 0 || c.Output != "" || c.FullOutput != "" {
+				return nil, fmt.Errorf("complete mining refused an unsupported or duplicate call")
+			}
+			callIDs[c.ID] = true
+			if !chargeCompleteBudget(&used, o.CompletePatternBudget/4, 8192, len(c.ID), len(c.Tool), len(c.Client), len(c.Session), len(c.MCPServer), len(c.MCPTool)) {
+				return nil, routine.ErrIncompleteMining
+			}
+			for k, v := range c.Args {
+				if !chargeCompleteBudget(&used, o.CompletePatternBudget/4, 8192, len(k), len(v)) {
+					return nil, routine.ErrIncompleteMining
+				}
+			}
+			for k := range c.RawArgs {
+				if !chargeCompleteBudget(&used, o.CompletePatternBudget/4, 8192, len(k)) {
+					return nil, routine.ErrIncompleteMining
+				}
+			}
+		}
+	}
+	corpus := trace.Normalize(raw)
+	if len(corpus) != len(raw) {
+		return nil, fmt.Errorf("complete mining refused a session omitted by normalization")
+	}
+	ids := map[string]int{}
+	var names []string
+	seqs := make([][]int, len(corpus))
+	for i, s := range corpus {
+		if s.ID != raw[i].ID || s.Client != raw[i].Client || len(s.Steps) != len(raw[i].Calls) {
+			return nil, fmt.Errorf("complete mining refused calls changed by normalization")
+		}
+		for j, st := range s.Steps {
+			if st.Call != j {
+				return nil, fmt.Errorf("complete mining refused reordered calls")
+			}
+			id, ok := ids[st.Label]
+			if !ok {
+				id = len(names)
+				ids[st.Label] = id
+				names = append(names, st.Label)
+			}
+			seqs[i] = append(seqs[i], id)
+		}
+	}
+	patterns, err := routine.MineBounded(seqs, o.Window, o.MinSupport, o.CompletePatternBudget/4)
+	if err != nil {
+		return nil, err
+	}
+	// Describing each pattern may retain an occurrence from every input call.
+	if used > 0 && int64(len(patterns)) > (o.CompletePatternBudget/2)/used {
+		return nil, routine.ErrIncompleteMining
+	}
+	df := make([]int, len(names))
+	for _, seq := range seqs {
+		present := map[int]bool{}
+		for _, id := range seq {
+			present[id] = true
+		}
+		for id := range present {
+			df[id]++
+		}
+	}
+	idf := make([]float64, len(names))
+	for i, n := range df {
+		idf[i] = math.Log(float64(len(seqs)) / float64(n))
+	}
+	for i, p := range patterns {
+		if completeSubpattern(patterns, i) {
+			continue
+		}
+		c := model.Describe(p, corpus, seqs, names, idf, o.Window)
+		c.Qualified = true
+		rep.Candidates = append(rep.Candidates, c)
+	}
+	sort.SliceStable(rep.Candidates, func(i, j int) bool {
+		a, b := rep.Candidates[i], rep.Candidates[j]
+		if len(a.Items) != len(b.Items) {
+			return len(a.Items) > len(b.Items)
+		}
+		if a.Sessions != b.Sessions {
+			return a.Sessions > b.Sessions
+		}
+		return routine.LessItems(a.Items, b.Items)
+	})
+	rep.Families = AssignFamilies(rep.Candidates)
+	rep.Corpus, rep.Seqs, rep.Names, rep.Window = corpus, seqs, names, o.Window
+	rep.Mined, rep.Qualified, rep.MinSupportUsed = len(patterns), len(rep.Candidates), o.MinSupport
+	return rep, nil
+}
+
+func chargeCompleteBudget(used *int64, limit, overhead int64, lengths ...int) bool {
+	if limit < 0 || *used < 0 || overhead < 0 || *used > limit || overhead > limit-*used {
+		return false
+	}
+	remaining := limit - *used - overhead
+	for _, n := range lengths {
+		if n < 0 || uint64(n) > uint64(remaining/256) {
+			return false
+		}
+		remaining -= int64(n) * 256
+	}
+	*used = limit - remaining
+	return true
+}
+
+func completeSubpattern(patterns []model.Pattern, index int) bool {
+	p := patterns[index]
+	for j, q := range patterns {
+		if j == index || len(q.Items) != len(p.Items)+1 || len(q.Sessions) != len(p.Sessions) {
+			continue
+		}
+		same := true
+		for n := range p.Sessions {
+			if p.Sessions[n] != q.Sessions[n] {
+				same = false
+				break
+			}
+		}
+		if !same {
+			continue
+		}
+		for omitted := range q.Items {
+			match := true
+			for n, item := range p.Items {
+				at := n
+				if at >= omitted {
+					at++
+				}
+				if q.Items[at] != item {
+					match = false
+					break
+				}
+			}
+			if match {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func PermuteCounts(seqs [][]int, group []int, ps []model.Pattern, o model.Options, permute func([][]int, []int, *rand.Rand) [][]int) [][]int {
